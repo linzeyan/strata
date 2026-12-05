@@ -1,0 +1,152 @@
+# Types and their edges: integer overflow, numeric rounding, division, NULL ordering, text,
+# dates. No answers: each engine is compared with Postgres (docs/testing.md T14).
+
+statement ok
+CREATE TABLE ty (id int PRIMARY KEY, i int, b bigint, n numeric(10,2), f float8, s varchar(20), d date)
+
+statement ok
+INSERT INTO ty VALUES (1, 2147483647, 9223372036854775807, 1.005, 0.1, 'abc', '2024-02-29')
+
+statement ok
+INSERT INTO ty VALUES (2, -2147483648, -9223372036854775808, -1.005, -0.0, 'ABC', '1970-01-01')
+
+statement ok
+INSERT INTO ty VALUES (3, NULL, NULL, NULL, NULL, NULL, NULL)
+
+statement ok
+INSERT INTO ty VALUES (4, 0, 0, 99999999.99, 1e300, '', '9999-12-31')
+
+# numeric(10,2) rounds half away from zero on the way in.
+query R rowsort
+SELECT n FROM ty
+
+# Out of range for numeric(10,2).
+statement error
+INSERT INTO ty (id, n) VALUES (5, 100000000.00)
+
+statement error
+INSERT INTO ty (id, i) VALUES (6, 2147483648)
+
+query I nosort
+SELECT i + 0 FROM ty WHERE id = 1
+
+# int4 overflow is an error on Postgres.
+statement error
+SELECT i + 1 FROM ty WHERE id = 1
+
+statement error
+SELECT b + 1 FROM ty WHERE id = 1
+
+query I nosort
+SELECT 7 / 2
+
+query R nosort
+SELECT 7.0 / 2
+
+query I nosort
+SELECT -7 / 2
+
+query I nosort
+SELECT -7 % 3
+
+statement error
+SELECT 1 / 0
+
+query R nosort
+SELECT 1.005 * 3
+
+query RRR nosort
+SELECT round(2.5), round(-2.5), round(1.235, 2)
+
+query R nosort
+SELECT n * 3 FROM ty WHERE id = 1
+
+query RR nosort
+SELECT sum(n), avg(n) FROM ty
+
+query I nosort
+SELECT id FROM ty ORDER BY i
+
+query I nosort
+SELECT id FROM ty ORDER BY i DESC
+
+query I nosort
+SELECT id FROM ty ORDER BY i NULLS FIRST
+
+query I nosort
+SELECT id FROM ty ORDER BY s
+
+query T nosort
+SELECT s || 'x' FROM ty WHERE id = 1
+
+query I nosort
+SELECT length(s) FROM ty WHERE id = 4
+
+query I nosort
+SELECT count(*) FROM ty WHERE s = ''
+
+query I nosort
+SELECT count(*) FROM ty WHERE s IS NULL
+
+query TT nosort
+SELECT upper(s), lower('ÄBC') FROM ty WHERE id = 1
+
+query TTT nosort
+SELECT substr('strata', 2, 3), replace('a-b-c', '-', '+'), trim('  x  ')
+
+query T nosort
+SELECT d + 1 FROM ty WHERE id = 1
+
+query T nosort
+SELECT d FROM ty WHERE d > '2000-01-01' ORDER BY d
+
+query I nosort
+SELECT extract(year FROM d) FROM ty WHERE id = 1
+
+query T nosort
+SELECT CAST('2024-03-01' AS date) - 1
+
+query III nosort
+SELECT CAST(3.7 AS int), CAST(-3.7 AS int), CAST('42' AS int)
+
+statement error
+SELECT CAST('x' AS int)
+
+query T nosort
+SELECT CAST(0.1 + 0.2 AS varchar(30))
+
+query R nosort
+SELECT f * 2 FROM ty WHERE id = 1
+
+query I nosort
+SELECT count(*) FROM ty WHERE f = 0
+
+query II nosort
+SELECT coalesce(i, -1), nullif(0, 0) IS NULL FROM ty WHERE id = 3
+
+query I nosort
+SELECT CASE WHEN NULL THEN 1 WHEN 1 = 1 THEN 2 END
+
+query III nosort
+SELECT count(*), count(i), count(DISTINCT s) FROM ty
+
+query TT nosort
+SELECT min(s), max(s) FROM ty
+
+query I nosort
+SELECT id FROM ty WHERE s LIKE 'a%' ORDER BY id
+
+query I nosort
+SELECT id FROM ty WHERE s ILIKE 'a%' ORDER BY id
+
+query I nosort
+SELECT id FROM ty WHERE i BETWEEN -2147483648 AND 0 ORDER BY id
+
+query I nosort
+SELECT id FROM ty WHERE i IN (0, 2147483647) ORDER BY id
+
+query I nosort
+SELECT id FROM ty WHERE i NOT IN (0, NULL)
+
+statement ok
+DROP TABLE ty

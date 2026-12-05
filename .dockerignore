@@ -1,0 +1,9 @@
+# The Dockerfile copies Cargo.toml, Cargo.lock, build.rs, src/ and vendor/; the rest only slows
+# the context upload (target/ is tens of GB).
+*
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!src/
+!vendor/
+vendor/*/target/

@@ -1,0 +1,78 @@
+# jsonb (design.md D35): Postgres' -> and ->>, which SQLite (3.38) shares; SingleStore's JSON
+# column and its :: and ::$ for the same lookups, labelled alike.
+
+skipif singlestore
+skipif sqlite
+statement ok
+CREATE TABLE js (id int PRIMARY KEY, j jsonb)
+
+onlyif singlestore
+statement ok
+CREATE TABLE js (id int PRIMARY KEY, j JSON)
+
+onlyif sqlite
+statement ok
+CREATE TABLE js (id int PRIMARY KEY, j text)
+
+statement ok
+INSERT INTO js VALUES (1, '{"a": 1, "b": {"c": "x"}, "l": [1, 2, 3]}')
+
+statement ok
+INSERT INTO js VALUES (2, '{"a": 2, "b": {"c": "y"}, "l": []}')
+
+statement ok
+INSERT INTO js VALUES (3, '{"a": null}')
+
+statement ok
+INSERT INTO js VALUES (4, NULL)
+
+skipif singlestore
+query IT rowsort cmp-text
+SELECT id, j ->> 'a' FROM js
+
+onlyif singlestore
+query IT rowsort cmp-text
+SELECT id, j::$a FROM js
+
+skipif singlestore
+query IT rowsort cmp-nested
+SELECT id, j -> 'b' ->> 'c' FROM js
+
+onlyif singlestore
+query IT rowsort cmp-nested
+SELECT id, j::b::$c FROM js
+
+skipif singlestore
+query I rowsort cmp-filter
+SELECT id FROM js WHERE j ->> 'a' = '2'
+
+onlyif singlestore
+query I rowsort cmp-filter
+SELECT id FROM js WHERE j::$a = '2'
+
+skipif singlestore
+query TI rowsort cmp-group
+SELECT j -> 'b' ->> 'c', count(*) FROM js GROUP BY 1
+
+onlyif singlestore
+query TI rowsort cmp-group
+SELECT j::b::$c, count(*) FROM js GROUP BY 1
+
+skipif singlestore
+skipif sqlite
+query T nosort cmp-normalize
+SELECT j FROM js WHERE id = 3
+
+statement error
+INSERT INTO js VALUES (5, '{not json')
+
+skipif singlestore
+query T nosort cmp-index
+SELECT j -> 'l' ->> 1 FROM js WHERE id = 1
+
+onlyif singlestore
+query T nosort cmp-index
+SELECT j::l::$`1` FROM js WHERE id = 1
+
+statement ok
+DROP TABLE js

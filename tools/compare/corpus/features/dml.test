@@ -1,0 +1,89 @@
+# DML with subqueries and joins (design.md D36): IN, EXISTS, correlated, UPDATE ... FROM and
+# DELETE ... USING (Postgres' syntax; SingleStore's multi-table UPDATE and DELETE are labelled).
+
+statement ok
+CREATE TABLE acct (id int PRIMARY KEY, owner int, bal numeric(12,2))
+
+statement ok
+CREATE TABLE person (id int PRIMARY KEY, name varchar(10), active int)
+
+statement ok
+INSERT INTO person VALUES (1, 'ann', 1), (2, 'bob', 0), (3, 'cy', 1)
+
+statement ok
+INSERT INTO acct VALUES (10, 1, 100.00), (11, 1, 50.50), (12, 2, 75.25), (13, 3, 0.00), (14, 9, 5.00)
+
+statement ok
+UPDATE acct SET bal = bal + 1 WHERE owner IN (SELECT id FROM person WHERE active = 1)
+
+query IR rowsort cmp-in
+SELECT id, bal FROM acct
+
+statement ok
+UPDATE acct SET bal = bal * 2 WHERE EXISTS (SELECT 1 FROM person p WHERE p.id = acct.owner AND p.name = 'bob')
+
+query IR rowsort cmp-exists
+SELECT id, bal FROM acct
+
+statement ok
+UPDATE acct SET bal = (SELECT count(*) FROM acct a2 WHERE a2.owner = acct.owner) WHERE owner = 1
+
+query IR rowsort cmp-correlated
+SELECT id, bal FROM acct
+
+skipif singlestore
+skipif sqlite
+statement ok
+UPDATE acct SET bal = bal + person.active FROM person WHERE person.id = acct.owner
+
+onlyif singlestore
+statement ok
+UPDATE acct JOIN person ON person.id = acct.owner SET acct.bal = acct.bal + person.active
+
+onlyif sqlite
+statement ok
+UPDATE acct SET bal = bal + person.active FROM person WHERE person.id = acct.owner
+
+query IR rowsort cmp-update-from
+SELECT id, bal FROM acct
+
+skipif singlestore
+skipif sqlite
+statement ok
+DELETE FROM acct USING person WHERE person.id = acct.owner AND person.active = 0
+
+onlyif singlestore
+statement ok
+DELETE acct FROM acct JOIN person ON person.id = acct.owner WHERE person.active = 0
+
+onlyif sqlite
+statement ok
+DELETE FROM acct WHERE owner IN (SELECT id FROM person WHERE active = 0)
+
+query IR rowsort cmp-delete-using
+SELECT id, bal FROM acct
+
+statement ok
+DELETE FROM acct WHERE owner NOT IN (SELECT id FROM person)
+
+query IR rowsort cmp-not-in
+SELECT id, bal FROM acct
+
+statement ok
+INSERT INTO acct SELECT id + 100, id, 1.00 FROM person WHERE active = 1
+
+query IIR rowsort cmp-insert-select
+SELECT id, owner, bal FROM acct
+
+# A failing statement changes nothing: the second row's key is taken.
+statement error
+INSERT INTO acct VALUES (200, 1, 1.00), (10, 1, 1.00)
+
+query I nosort cmp-atomic
+SELECT count(*) FROM acct WHERE id = 200
+
+statement ok
+DROP TABLE acct
+
+statement ok
+DROP TABLE person

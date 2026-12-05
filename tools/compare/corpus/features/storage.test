@@ -1,0 +1,72 @@
+# strata's SingleStore layouts against plain tables: a columnstore table with a sort key and a
+# multi-column shard key, a reference table, and the same queries over them as over Postgres'
+# heap tables. strata answers from the leaves' heaps until a flush (STRATA_FLUSH_ROWS); the TPC-H
+# run covers segments.
+
+onlyif strata
+statement ok
+CREATE TABLE ev (tenant int, at date, id int, kind varchar(8), amt numeric(10,2), PRIMARY KEY (tenant, id)) WITH (storage = 'columnstore', shard_key = 'tenant, id', sort_key = 'at')
+
+onlyif singlestore
+statement ok
+CREATE TABLE ev (tenant int, at date, id int, kind varchar(8), amt numeric(10,2), PRIMARY KEY (tenant, id), SHARD KEY (tenant, id), SORT KEY (at))
+
+skipif strata
+skipif singlestore
+statement ok
+CREATE TABLE ev (tenant int, at date, id int, kind varchar(8), amt numeric(10,2), PRIMARY KEY (tenant, id))
+
+onlyif strata
+statement ok
+CREATE REFERENCE TABLE kinds (kind varchar(8) PRIMARY KEY, weight int)
+
+onlyif singlestore
+statement ok
+CREATE REFERENCE TABLE kinds (kind varchar(8) PRIMARY KEY, weight int)
+
+skipif strata
+skipif singlestore
+statement ok
+CREATE TABLE kinds (kind varchar(8) PRIMARY KEY, weight int)
+
+statement ok
+INSERT INTO kinds VALUES ('click', 1), ('buy', 10), ('view', 0)
+
+statement ok
+INSERT INTO ev VALUES (1,'2024-01-03',1,'click',0.10),(1,'2024-01-01',2,'buy',19.99),(2,'2024-01-02',1,'view',0.00),(2,'2024-02-01',2,'buy',5.01),(3,'2023-12-31',1,'click',0.10),(3,'2024-01-01',2,'other',1.00)
+
+statement error
+INSERT INTO ev VALUES (1,'2024-03-01',1,'dup',0.00)
+
+query ITR rowsort
+SELECT tenant, kind, sum(amt) FROM ev GROUP BY tenant, kind
+
+query IIT nosort
+SELECT tenant, id, at FROM ev WHERE at >= '2024-01-01' AND at < '2024-02-01' ORDER BY at, tenant, id
+
+query TII rowsort
+SELECT k.kind, k.weight, count(e.id) FROM kinds k LEFT JOIN ev e ON e.kind = k.kind GROUP BY k.kind, k.weight
+
+query IR rowsort
+SELECT e.tenant, sum(e.amt * k.weight) FROM ev e JOIN kinds k ON k.kind = e.kind GROUP BY e.tenant
+
+statement ok
+UPDATE ev SET amt = amt * 2 WHERE kind = 'buy'
+
+statement ok
+DELETE FROM ev WHERE tenant = 3 AND id = 1
+
+query IIR rowsort
+SELECT tenant, id, amt FROM ev
+
+statement ok
+UPDATE kinds SET weight = weight + 1
+
+query TI rowsort
+SELECT kind, weight FROM kinds
+
+statement ok
+DROP TABLE ev
+
+statement ok
+DROP TABLE kinds

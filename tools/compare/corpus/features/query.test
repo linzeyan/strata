@@ -1,0 +1,81 @@
+# Queries over a sharded table: aggregates, window functions, CTEs (recursive too), set
+# operations, joins of every kind, the shapes strata plans on the aggregator or pushes down.
+
+statement ok
+CREATE TABLE sale (id int PRIMARY KEY, region varchar(5), product varchar(5), qty int, price numeric(8,2))
+
+statement ok
+INSERT INTO sale VALUES (1,'n','a',3,1.50),(2,'n','b',1,10.00),(3,'s','a',7,1.50),(4,'s','c',2,4.25),(5,'e','a',5,1.40),(6,'e','b',0,10.00),(7,'n','a',4,1.60),(8,'w',NULL,1,NULL)
+
+query TIR rowsort
+SELECT region, sum(qty), sum(qty * price) FROM sale GROUP BY region
+
+query TI rowsort
+SELECT region, count(*) FROM sale GROUP BY region HAVING count(*) > 1
+
+query IR nosort
+SELECT count(DISTINCT product), avg(price) FROM sale
+
+query TIIR nosort
+SELECT region, id, qty, sum(qty) OVER (PARTITION BY region ORDER BY id) FROM sale ORDER BY region, id
+
+query TII nosort
+SELECT region, id, rank() OVER (PARTITION BY region ORDER BY qty DESC) FROM sale ORDER BY region, id
+
+query TII nosort
+SELECT region, id, row_number() OVER (ORDER BY qty DESC, id) FROM sale ORDER BY id
+
+query IIR nosort
+SELECT id, lag(qty) OVER (ORDER BY id), avg(qty) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM sale ORDER BY id
+
+query TI rowsort
+WITH r AS (SELECT region, sum(qty) AS q FROM sale GROUP BY region) SELECT region, q FROM r WHERE q > (SELECT avg(q) FROM r)
+
+query I nosort
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10) SELECT sum(i) FROM n
+
+query T rowsort
+SELECT product FROM sale WHERE region = 'n' UNION SELECT product FROM sale WHERE region = 's'
+
+query T rowsort
+SELECT product FROM sale WHERE region = 'n' INTERSECT SELECT product FROM sale WHERE region = 's'
+
+query T rowsort
+SELECT product FROM sale WHERE region = 'n' EXCEPT SELECT product FROM sale WHERE region = 's'
+
+query IT nosort
+SELECT id, product FROM sale ORDER BY product, id LIMIT 3 OFFSET 2
+
+statement ok
+CREATE TABLE prod (code varchar(5) PRIMARY KEY, label varchar(10))
+
+statement ok
+INSERT INTO prod VALUES ('a','apple'),('b','bean'),('d','date')
+
+query IT rowsort
+SELECT s.id, p.label FROM sale s JOIN prod p ON p.code = s.product
+
+query IT rowsort
+SELECT s.id, p.label FROM sale s LEFT JOIN prod p ON p.code = s.product
+
+query IT rowsort
+SELECT s.id, p.label FROM sale s RIGHT JOIN prod p ON p.code = s.product
+
+skipif singlestore
+query IT rowsort
+SELECT s.id, p.label FROM sale s FULL JOIN prod p ON p.code = s.product
+
+query I rowsort
+SELECT id FROM sale s WHERE NOT EXISTS (SELECT 1 FROM prod p WHERE p.code = s.product)
+
+query TI rowsort
+SELECT p.label, (SELECT sum(qty) FROM sale s WHERE s.product = p.code) FROM prod p
+
+query I nosort
+SELECT count(*) FROM sale s, prod p
+
+statement ok
+DROP TABLE prod
+
+statement ok
+DROP TABLE sale

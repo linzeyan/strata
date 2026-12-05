@@ -1,0 +1,81 @@
+# Transaction blocks on one connection (design.md D13, Part 5 savepoints): commit, rollback,
+# savepoints, and an error inside a block, which Postgres answers with 25P02 until ROLLBACK
+# while SingleStore and SQLite roll back the failing statement alone.
+
+statement ok
+CREATE TABLE tx (id int PRIMARY KEY, v int)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tx VALUES (1, 1), (2, 2)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE tx SET v = 10
+
+statement ok
+ROLLBACK
+
+query II rowsort cmp-rollback
+SELECT id, v FROM tx
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tx VALUES (3, 3)
+
+statement ok
+SAVEPOINT s1
+
+statement ok
+INSERT INTO tx VALUES (4, 4)
+
+statement ok
+ROLLBACK TO SAVEPOINT s1
+
+statement ok
+INSERT INTO tx VALUES (5, 5)
+
+statement ok
+RELEASE SAVEPOINT s1
+
+statement ok
+COMMIT
+
+query II rowsort cmp-savepoint
+SELECT id, v FROM tx
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tx VALUES (6, 6)
+
+statement error
+INSERT INTO tx VALUES (1, 1)
+
+# Postgres: the block is aborted (25P02); the others go on.
+onlyif postgresql
+statement error
+INSERT INTO tx VALUES (7, 7)
+
+skipif postgresql
+statement ok
+INSERT INTO tx VALUES (7, 7)
+
+statement ok
+COMMIT
+
+query II rowsort cmp-aborted-block
+SELECT id, v FROM tx
+
+statement ok
+DROP TABLE tx

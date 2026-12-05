@@ -1,0 +1,134 @@
+# Local cluster: one meta node and two leaves (Postgres with pgvector), plus RustFS for segments.
+# Trust auth and fixed keys are acceptable only because every port is bound to 127.0.0.1.
+# RustFS starts without buckets; scripts/lib.sh creates one.
+#
+# The profile s3dal (STRATA_S3=s3dal in scripts/lib.sh) adds s3dal, the S3 gateway over OpenDAL
+# (~/git/minio), on its fs backend: strata must work on both.
+x-postgres: &postgres
+  # Postgres 17 with pgvector for vector columns (design.md D47).
+  # STRATA_PG_IMAGE=strata-postgres-walg:17-pgvector (scripts/pitr/walg-image.sh) when
+  # STRATA_WAL_ARCHIVE lists walg.
+  image: ${STRATA_PG_IMAGE:-pgvector/pgvector:0.8.1-pg17}
+  # Starts the node as a standby when STRATA_STANDBY_OF names its primary (design.md D54).
+  entrypoint: ["/strata/ha/node.sh"]
+  # Two-phase commit (src/txn.rs) needs prepared transactions, which are off by default, and a
+  # rebalance (src/rebalance.rs) logical replication. A non-UTC TimeZone on the leaves keeps
+  # zone-dependent pushdown visible; meta and metab run in Etc/UTC (STRATA_TIMEZONE, ha/node.sh),
+  # strata's default, since the checks compare strata's answers with meta's at any hour.
+  # pg_prewarm's autoprewarm reads the rowstore back into shared buffers after a restart
+  # (design.md D46).
+  # WAL archiving (scripts/pitr, design.md D39) is on when STRATA_ARCHIVE_MODE=on, as
+  # scripts/verify-pitr.sh sets it, with the tools STRATA_WAL_ARCHIVE lists. PGDATA is a directory
+  # of the image's data volume, so that the archive beside it (archive/wal, archive/base) is in the
+  # volume too, which recovery reaches with `docker run --volumes-from`.
+  command:
+    - postgres
+    - -c
+    - max_prepared_transactions=64
+    - -c
+    - wal_level=logical
+    - -c
+    - timezone=Asia/Taipei
+    - -c
+    - archive_mode=${STRATA_ARCHIVE_MODE:-off}
+    - -c
+    - archive_command=/strata/pitr/archive.sh %p %f
+    - -c
+    - shared_preload_libraries=pg_prewarm
+    - -c
+    - shared_buffers=${STRATA_SHARED_BUFFERS:-256MB}
+    # A standby must notice within seconds that its primary is gone, which a failover waits for,
+    # and a primary that its standby is (design.md D54); the default is a minute.
+    - -c
+    - wal_receiver_timeout=5s
+    - -c
+    - wal_sender_timeout=5s
+  environment: &postgres-env
+    POSTGRES_HOST_AUTH_METHOD: trust
+    PGDATA: /var/lib/postgresql/data/pgdata
+    STRATA_WAL_ARCHIVE: ${STRATA_WAL_ARCHIVE:-cp}
+    # wal-g: each node under its own WALG_S3_PREFIX of RustFS's bucket strata-wal.
+    AWS_ACCESS_KEY_ID: strata-access
+    AWS_SECRET_ACCESS_KEY: strata-secret
+    AWS_ENDPOINT: http://rustfs:9000
+    AWS_REGION: us-east-1
+    AWS_S3_FORCE_PATH_STYLE: "true"
+    PGHOST: /var/run/postgresql
+    PGUSER: postgres
+  volumes:
+    - ./scripts/pitr:/strata/pitr:ro
+    - ./scripts/ha:/strata/ha:ro
+    - ./scripts/ha/initdb:/docker-entrypoint-initdb.d:ro
+  # Over TCP: on a fresh volume the image first runs a temporary server for initdb on the Unix socket
+  # only, and a socket check passed on it, so `compose up --wait` could return just before that
+  # server stopped and the real one started. In template1: a check is a session, once a second,
+  # and checks counting sessions of the postgres database (l5d's pooled connections) must not
+  # count these.
+  healthcheck:
+    test: ["CMD", "pg_isready", "-U", "postgres", "-h", "127.0.0.1", "-d", "template1"]
+    interval: 1s
+    retries: 30
+
+services:
+  # STRATA_META_STANDBY_OF: rebuilt as the standby of metab after a failover (design.md D56).
+  meta:
+    <<: *postgres
+    environment:
+      { <<: *postgres-env, WALG_S3_PREFIX: s3://strata-wal/meta, STRATA_STANDBY_OF: "${STRATA_META_STANDBY_OF:-}", STRATA_TIMEZONE: Etc/UTC }
+    ports: ["127.0.0.1:${STRATA_META_PORT:-5440}:5432"]
+  # Meta's standby (profile ha, scripts/verify-ha.sh, design.md D56).
+  metab:
+    <<: *postgres
+    environment:
+      { <<: *postgres-env, WALG_S3_PREFIX: s3://strata-wal/metab, STRATA_STANDBY_OF: "${STRATA_METAB_STANDBY_OF:-meta}", STRATA_TIMEZONE: Etc/UTC }
+    profiles: [ha]
+    ports: ["127.0.0.1:${STRATA_METAB_PORT:-5460}:5432"]
+    depends_on: { meta: { condition: service_healthy } }
+  # STRATA_LEAF<n>_STANDBY_OF: scripts/verify-ha.sh rebuilds a leaf a failover left behind as the
+  # standby of the one promoted in its place.
+  leaf1:
+    <<: *postgres
+    environment:
+      { <<: *postgres-env, WALG_S3_PREFIX: s3://strata-wal/leaf1, STRATA_STANDBY_OF: "${STRATA_LEAF1_STANDBY_OF:-}" }
+    ports: ["127.0.0.1:${STRATA_LEAF1_PORT:-5441}:5432"]
+  leaf2:
+    <<: *postgres
+    environment:
+      { <<: *postgres-env, WALG_S3_PREFIX: s3://strata-wal/leaf2, STRATA_STANDBY_OF: "${STRATA_LEAF2_STANDBY_OF:-}" }
+    ports: ["127.0.0.1:${STRATA_LEAF2_PORT:-5442}:5432"]
+  # The leaves' standbys (profile ha, scripts/verify-ha.sh, design.md D54).
+  leaf1b:
+    <<: *postgres
+    environment:
+      { <<: *postgres-env, WALG_S3_PREFIX: s3://strata-wal/leaf1b, STRATA_STANDBY_OF: "${STRATA_LEAF1B_STANDBY_OF:-leaf1}" }
+    profiles: [ha]
+    ports: ["127.0.0.1:${STRATA_LEAF1B_PORT:-5461}:5432"]
+    depends_on: { leaf1: { condition: service_healthy } }
+  leaf2b:
+    <<: *postgres
+    environment:
+      { <<: *postgres-env, WALG_S3_PREFIX: s3://strata-wal/leaf2b, STRATA_STANDBY_OF: "${STRATA_LEAF2B_STANDBY_OF:-leaf2}" }
+    profiles: [ha]
+    ports: ["127.0.0.1:${STRATA_LEAF2B_PORT:-5462}:5432"]
+    depends_on: { leaf2: { condition: service_healthy } }
+  # The leaf scripts/verify-rebalance.sh adds to a cluster of two.
+  leaf3:
+    <<: *postgres
+    environment: { <<: *postgres-env, WALG_S3_PREFIX: s3://strata-wal/leaf3 }
+    profiles: [leaf3]
+    ports: ["127.0.0.1:${STRATA_LEAF3_PORT:-5443}:5432"]
+  rustfs:
+    image: rustfs/rustfs:1.0.2
+    environment:
+      RUSTFS_ACCESS_KEY: strata-access
+      RUSTFS_SECRET_KEY: strata-secret
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+    ports: ["127.0.0.1:${STRATA_RUSTFS_PORT:-5490}:9000"]
+  s3dal:
+    profiles: [s3dal]
+    image: ghcr.io/linzeyan/s3dal:0.1.1
+    environment:
+      S3DAL_ACCESS_KEY: strata-access
+      S3DAL_SECRET_KEY: strata-secret
+    ports: ["127.0.0.1:${STRATA_S3DAL_PORT:-5491}:9000"]

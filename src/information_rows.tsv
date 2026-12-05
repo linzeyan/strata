@@ -1,0 +1,808 @@
+# Postgres 17.8's rows of information_schema's tables sql_features, sql_implementation_info, sql_parts and
+# sql_sizing (initdb's, of information_schema.sql and sql_features.txt): the relation's name, then its columns;
+# COPY's text format, \N for NULL. Two rows are strata's own, not the export's: COLLATING SEQUENCE is strata's
+# datcollate (C.UTF-8; the meta's is en_US.utf8), DEFAULT TRANSACTION ISOLATION is 4, REPEATABLE READ, the
+# only one strata runs (Postgres's: 2, 'READ COMMITTED; user-settable'). Regenerate in the meta container with:
+#   COPY (SELECT 'sql_features', * FROM information_schema.sql_features) TO STDOUT  (and so for the other three)
+# then set those two rows again.
+sql_features	B011	Embedded Ada			NO	\N	
+sql_features	B012	Embedded C			YES	\N	
+sql_features	B013	Embedded COBOL			NO	\N	
+sql_features	B014	Embedded Fortran			NO	\N	
+sql_features	B015	Embedded MUMPS			NO	\N	
+sql_features	B016	Embedded Pascal			NO	\N	
+sql_features	B017	Embedded PL/I			NO	\N	
+sql_features	B021	Direct SQL			YES	\N	
+sql_features	B030	Enhanced dynamic SQL			NO	\N	
+sql_features	B031	Basic dynamic SQL			NO	\N	
+sql_features	B032	Extended dynamic SQL			NO	\N	
+sql_features	B033	Untyped SQL-invoked function arguments			NO	\N	
+sql_features	B034	Dynamic specification of cursor attributes			NO	\N	
+sql_features	B035	Non-extended descriptor names			NO	\N	
+sql_features	B036	Describe input statement			NO	\N	
+sql_features	B041	Extensions to embedded SQL exception declarations			NO	\N	
+sql_features	B051	Enhanced execution rights			NO	\N	
+sql_features	B111	Module language Ada			NO	\N	
+sql_features	B112	Module language C			NO	\N	
+sql_features	B113	Module language COBOL			NO	\N	
+sql_features	B114	Module language Fortran			NO	\N	
+sql_features	B115	Module language MUMPS			NO	\N	
+sql_features	B116	Module language Pascal			NO	\N	
+sql_features	B117	Module language PL/I			NO	\N	
+sql_features	B121	Routine language Ada			NO	\N	
+sql_features	B122	Routine language C			NO	\N	
+sql_features	B123	Routine language COBOL			NO	\N	
+sql_features	B124	Routine language Fortran			NO	\N	
+sql_features	B125	Routine language MUMPS			NO	\N	
+sql_features	B126	Routine language Pascal			NO	\N	
+sql_features	B127	Routine language PL/I			NO	\N	
+sql_features	B128	Routine language SQL			YES	\N	
+sql_features	B200	Polymorphic table functions			NO	\N	
+sql_features	B201	More than one PTF generic table parameter			NO	\N	
+sql_features	B202	PTF copartitioning			NO	\N	
+sql_features	B203	More than one copartition specification			NO	\N	
+sql_features	B204	PRUNE WHEN EMPTY			NO	\N	
+sql_features	B205	Pass-through columns			NO	\N	
+sql_features	B206	PTF descriptor parameters			NO	\N	
+sql_features	B207	Cross products of partitionings			NO	\N	
+sql_features	B208	PTF component procedure interface			NO	\N	
+sql_features	B209	PTF extended names			NO	\N	
+sql_features	B211	Module language Ada: VARCHAR and NUMERIC support			NO	\N	
+sql_features	B221	Routine language Ada: VARCHAR and NUMERIC support			NO	\N	
+sql_features	E011	Numeric data types			YES	\N	
+sql_features	E011	Numeric data types	01	INTEGER and SMALLINT data types	YES	\N	
+sql_features	E011	Numeric data types	02	REAL, DOUBLE PRECISION, and FLOAT data types	YES	\N	
+sql_features	E011	Numeric data types	03	DECIMAL and NUMERIC data types	YES	\N	
+sql_features	E011	Numeric data types	04	Arithmetic operators	YES	\N	
+sql_features	E011	Numeric data types	05	Numeric comparison	YES	\N	
+sql_features	E011	Numeric data types	06	Implicit casting among the numeric data types	YES	\N	
+sql_features	E021	Character data types			YES	\N	
+sql_features	E021	Character string types	01	CHARACTER data type	YES	\N	
+sql_features	E021	Character string types	02	CHARACTER VARYING data type	YES	\N	
+sql_features	E021	Character string types	03	Character literals	YES	\N	
+sql_features	E021	Character string types	04	CHARACTER_LENGTH function	YES	\N	trims trailing spaces from CHARACTER values before counting
+sql_features	E021	Character string types	05	OCTET_LENGTH function	YES	\N	
+sql_features	E021	Character string types	06	SUBSTRING function	YES	\N	
+sql_features	E021	Character string types	07	Character concatenation	YES	\N	
+sql_features	E021	Character string types	08	UPPER and LOWER functions	YES	\N	
+sql_features	E021	Character string types	09	TRIM function	YES	\N	
+sql_features	E021	Character string types	10	Implicit casting among the character string types	YES	\N	
+sql_features	E021	Character string types	11	POSITION function	YES	\N	
+sql_features	E021	Character string types	12	Character comparison	YES	\N	
+sql_features	E031	Identifiers			YES	\N	
+sql_features	E031	Identifiers	01	Delimited identifiers	YES	\N	
+sql_features	E031	Identifiers	02	Lower case identifiers	YES	\N	
+sql_features	E031	Identifiers	03	Trailing underscore	YES	\N	
+sql_features	E051	Basic query specification			YES	\N	
+sql_features	E051	Basic query specification	01	SELECT DISTINCT	YES	\N	
+sql_features	E051	Basic query specification	02	GROUP BY clause	YES	\N	
+sql_features	E051	Basic query specification	04	GROUP BY can contain columns not in <select list>	YES	\N	
+sql_features	E051	Basic query specification	05	Select list items can be renamed	YES	\N	
+sql_features	E051	Basic query specification	06	HAVING clause	YES	\N	
+sql_features	E051	Basic query specification	07	Qualified * in select list	YES	\N	
+sql_features	E051	Basic query specification	08	Correlation names in the FROM clause	YES	\N	
+sql_features	E051	Basic query specification	09	Rename columns in the FROM clause	YES	\N	
+sql_features	E061	Basic predicates and search conditions			YES	\N	
+sql_features	E061	Basic predicates and search conditions	01	Comparison predicate	YES	\N	
+sql_features	E061	Basic predicates and search conditions	02	BETWEEN predicate	YES	\N	
+sql_features	E061	Basic predicates and search conditions	03	IN predicate with list of values	YES	\N	
+sql_features	E061	Basic predicates and search conditions	04	LIKE predicate	YES	\N	
+sql_features	E061	Basic predicates and search conditions	05	LIKE predicate ESCAPE clause	YES	\N	
+sql_features	E061	Basic predicates and search conditions	06	NULL predicate	YES	\N	
+sql_features	E061	Basic predicates and search conditions	07	Quantified comparison predicate	YES	\N	
+sql_features	E061	Basic predicates and search conditions	08	EXISTS predicate	YES	\N	
+sql_features	E061	Basic predicates and search conditions	09	Subqueries in comparison predicate	YES	\N	
+sql_features	E061	Basic predicates and search conditions	11	Subqueries in IN predicate	YES	\N	
+sql_features	E061	Basic predicates and search conditions	12	Subqueries in quantified comparison predicate	YES	\N	
+sql_features	E061	Basic predicates and search conditions	13	Correlated subqueries	YES	\N	
+sql_features	E061	Basic predicates and search conditions	14	Search condition	YES	\N	
+sql_features	E071	Basic query expressions			YES	\N	
+sql_features	E071	Basic query expressions	01	UNION DISTINCT table operator	YES	\N	
+sql_features	E071	Basic query expressions	02	UNION ALL table operator	YES	\N	
+sql_features	E071	Basic query expressions	03	EXCEPT DISTINCT table operator	YES	\N	
+sql_features	E071	Basic query expressions	05	Columns combined via table operators need not have exactly the same data type	YES	\N	
+sql_features	E071	Basic query expressions	06	Table operators in subqueries	YES	\N	
+sql_features	E081	Basic Privileges			YES	\N	
+sql_features	E081	Basic Privileges	01	SELECT privilege	YES	\N	
+sql_features	E081	Basic Privileges	02	DELETE privilege	YES	\N	
+sql_features	E081	Basic Privileges	03	INSERT privilege at the table level	YES	\N	
+sql_features	E081	Basic Privileges	04	UPDATE privilege at the table level	YES	\N	
+sql_features	E081	Basic Privileges	05	UPDATE privilege at the column level	YES	\N	
+sql_features	E081	Basic Privileges	06	REFERENCES privilege at the table level	YES	\N	
+sql_features	E081	Basic Privileges	07	REFERENCES privilege at the column level	YES	\N	
+sql_features	E081	Basic Privileges	08	WITH GRANT OPTION	YES	\N	
+sql_features	E081	Basic Privileges	09	USAGE privilege	YES	\N	
+sql_features	E081	Basic Privileges	10	EXECUTE privilege	YES	\N	
+sql_features	E091	Set functions			YES	\N	
+sql_features	E091	Set functions	01	AVG	YES	\N	
+sql_features	E091	Set functions	02	COUNT	YES	\N	
+sql_features	E091	Set functions	03	MAX	YES	\N	
+sql_features	E091	Set functions	04	MIN	YES	\N	
+sql_features	E091	Set functions	05	SUM	YES	\N	
+sql_features	E091	Set functions	06	ALL quantifier	YES	\N	
+sql_features	E091	Set functions	07	DISTINCT quantifier	YES	\N	
+sql_features	E101	Basic data manipulation			YES	\N	
+sql_features	E101	Basic data manipulation	01	INSERT statement	YES	\N	
+sql_features	E101	Basic data manipulation	03	Searched UPDATE statement	YES	\N	
+sql_features	E101	Basic data manipulation	04	Searched DELETE statement	YES	\N	
+sql_features	E111	Single row SELECT statement			YES	\N	
+sql_features	E121	Basic cursor support			YES	\N	
+sql_features	E121	Basic cursor support	01	DECLARE CURSOR	YES	\N	
+sql_features	E121	Basic cursor support	02	ORDER BY columns need not be in select list	YES	\N	
+sql_features	E121	Basic cursor support	03	Value expressions in ORDER BY clause	YES	\N	
+sql_features	E121	Basic cursor support	04	OPEN statement	YES	\N	
+sql_features	E121	Basic cursor support	06	Positioned UPDATE statement	YES	\N	
+sql_features	E121	Basic cursor support	07	Positioned DELETE statement	YES	\N	
+sql_features	E121	Basic cursor support	08	CLOSE statement	YES	\N	
+sql_features	E121	Basic cursor support	10	FETCH statement implicit NEXT	YES	\N	
+sql_features	E121	Basic cursor support	17	WITH HOLD cursors	YES	\N	
+sql_features	E131	Null value support (nulls in lieu of values)			YES	\N	
+sql_features	E141	Basic integrity constraints			YES	\N	
+sql_features	E141	Basic integrity constraints	01	NOT NULL constraints	YES	\N	
+sql_features	E141	Basic integrity constraints	02	UNIQUE constraints of NOT NULL columns	YES	\N	
+sql_features	E141	Basic integrity constraints	03	PRIMARY KEY constraints	YES	\N	
+sql_features	E141	Basic integrity constraints	04	Basic FOREIGN KEY constraint with the NO ACTION default for both referential delete action and referential update action	YES	\N	
+sql_features	E141	Basic integrity constraints	06	CHECK constraints	YES	\N	
+sql_features	E141	Basic integrity constraints	07	Column defaults	YES	\N	
+sql_features	E141	Basic integrity constraints	08	NOT NULL inferred on PRIMARY KEY	YES	\N	
+sql_features	E141	Basic integrity constraints	10	Names in a foreign key can be specified in any order	YES	\N	
+sql_features	E151	Transaction support			YES	\N	
+sql_features	E151	Transaction support	01	COMMIT statement	YES	\N	
+sql_features	E151	Transaction support	02	ROLLBACK statement	YES	\N	
+sql_features	E152	Basic SET TRANSACTION statement			YES	\N	
+sql_features	E152	Basic SET TRANSACTION statement	01	SET TRANSACTION statement: ISOLATION LEVEL SERIALIZABLE clause	YES	\N	
+sql_features	E152	Basic SET TRANSACTION statement	02	SET TRANSACTION statement: READ ONLY and READ WRITE clauses	YES	\N	
+sql_features	E153	Updatable queries with subqueries			YES	\N	
+sql_features	E161	SQL comments using leading double minus			YES	\N	
+sql_features	E171	SQLSTATE support			YES	\N	
+sql_features	E182	Host language binding			YES	\N	
+sql_features	F021	Basic information schema			YES	\N	
+sql_features	F021	Basic information schema	01	COLUMNS view	YES	\N	
+sql_features	F021	Basic information schema	02	TABLES view	YES	\N	
+sql_features	F021	Basic information schema	03	VIEWS view	YES	\N	
+sql_features	F021	Basic information schema	04	TABLE_CONSTRAINTS view	YES	\N	
+sql_features	F021	Basic information schema	05	REFERENTIAL_CONSTRAINTS view	YES	\N	
+sql_features	F021	Basic information schema	06	CHECK_CONSTRAINTS view	YES	\N	
+sql_features	F031	Basic schema manipulation			YES	\N	
+sql_features	F031	Basic schema manipulation	01	CREATE TABLE statement to create persistent base tables	YES	\N	
+sql_features	F031	Basic schema manipulation	02	CREATE VIEW statement	YES	\N	
+sql_features	F031	Basic schema manipulation	03	GRANT statement	YES	\N	
+sql_features	F031	Basic schema manipulation	04	ALTER TABLE statement: ADD COLUMN clause	YES	\N	
+sql_features	F031	Basic schema manipulation	13	DROP TABLE statement: RESTRICT clause	YES	\N	
+sql_features	F031	Basic schema manipulation	16	DROP VIEW statement: RESTRICT clause	YES	\N	
+sql_features	F031	Basic schema manipulation	19	REVOKE statement: RESTRICT clause	YES	\N	
+sql_features	F032	CASCADE drop behavior			YES	\N	
+sql_features	F033	ALTER TABLE statement: DROP COLUMN clause			YES	\N	
+sql_features	F034	Extended REVOKE statement			YES	\N	
+sql_features	F035	REVOKE with CASCADE			YES	\N	
+sql_features	F036	REVOKE statement performed by non-owner			YES	\N	
+sql_features	F037	REVOKE statement: GRANT OPTION FOR clause			YES	\N	
+sql_features	F038	REVOKE of a WITH GRANT OPTION privilege			YES	\N	
+sql_features	F041	Basic joined table			YES	\N	
+sql_features	F041	Basic joined table	01	Inner join (but not necessarily the INNER keyword)	YES	\N	
+sql_features	F041	Basic joined table	02	INNER keyword	YES	\N	
+sql_features	F041	Basic joined table	03	LEFT OUTER JOIN	YES	\N	
+sql_features	F041	Basic joined table	04	RIGHT OUTER JOIN	YES	\N	
+sql_features	F041	Basic joined table	05	Outer joins can be nested	YES	\N	
+sql_features	F041	Basic joined table	07	The inner table in a left or right outer join can also be used in an inner join	YES	\N	
+sql_features	F041	Basic joined table	08	All comparison operators are supported (rather than just =)	YES	\N	
+sql_features	F051	Basic date and time			YES	\N	
+sql_features	F051	Basic date and time	01	DATE data type (including support of DATE literal)	YES	\N	
+sql_features	F051	Basic date and time	02	TIME data type (including support of TIME literal) with fractional seconds precision of at least 0	YES	\N	
+sql_features	F051	Basic date and time	03	TIMESTAMP data type (including support of TIMESTAMP literal) with fractional seconds precision of at least 0 and 6	YES	\N	
+sql_features	F051	Basic date and time	04	Comparison predicate on DATE, TIME, and TIMESTAMP data types	YES	\N	
+sql_features	F051	Basic date and time	05	Explicit CAST between datetime types and character string types	YES	\N	
+sql_features	F051	Basic date and time	06	CURRENT_DATE	YES	\N	
+sql_features	F051	Basic date and time	07	LOCALTIME	YES	\N	
+sql_features	F051	Basic date and time	08	LOCALTIMESTAMP	YES	\N	
+sql_features	F052	Intervals and datetime arithmetic			YES	\N	
+sql_features	F053	OVERLAPS predicate			YES	\N	
+sql_features	F054	TIMESTAMP in DATE type precedence list			NO	\N	
+sql_features	F081	UNION and EXCEPT in views			YES	\N	
+sql_features	F111	Isolation levels other than SERIALIZABLE			YES	\N	
+sql_features	F112	Isolation level READ UNCOMMITTED			YES	\N	
+sql_features	F113	Isolation level READ COMMITTED			YES	\N	
+sql_features	F114	Isolation level REPEATABLE READ			YES	\N	
+sql_features	F120	Get diagnostics statement			NO	\N	
+sql_features	F121	Basic diagnostics management			NO	\N	
+sql_features	F122	Enhanced diagnostics management			NO	\N	
+sql_features	F123	All diagnostics			NO	\N	
+sql_features	F124	SET TRANSACTION statement: DIAGNOSTICS SIZE clause			NO	\N	
+sql_features	F131	Grouped operations			YES	\N	
+sql_features	F131	Grouped operations	01	WHERE, GROUP BY, and HAVING clauses supported in queries with grouped views	YES	\N	
+sql_features	F131	Grouped operations	02	Multiple tables supported in queries with grouped views	YES	\N	
+sql_features	F131	Grouped operations	03	Set functions supported in queries with grouped views	YES	\N	
+sql_features	F131	Grouped operations	04	Subqueries with GROUP BY and HAVING clauses and grouped views	YES	\N	
+sql_features	F131	Grouped operations	05	Single row SELECT with GROUP BY and HAVING clauses and grouped views	YES	\N	
+sql_features	F171	Multiple schemas per user			YES	\N	
+sql_features	F181	Multiple module support			YES	\N	
+sql_features	F191	Referential delete actions			YES	\N	
+sql_features	F200	TRUNCATE TABLE statement			YES	\N	
+sql_features	F201	CAST function			YES	\N	
+sql_features	F202	TRUNCATE TABLE: identity column restart option			YES	\N	
+sql_features	F221	Explicit defaults			YES	\N	
+sql_features	F222	INSERT statement: DEFAULT VALUES clause			YES	\N	
+sql_features	F231	Privilege tables			YES	\N	
+sql_features	F251	Domain support			YES	\N	
+sql_features	F261	CASE expression			YES	\N	
+sql_features	F261	CASE expression	01	Simple CASE	YES	\N	
+sql_features	F261	CASE expression	02	Searched CASE	YES	\N	
+sql_features	F261	CASE expression	03	NULLIF	YES	\N	
+sql_features	F261	CASE expression	04	COALESCE	YES	\N	
+sql_features	F262	Extended CASE expression			YES	\N	
+sql_features	F263	Comma-separated predicates in simple CASE expression			NO	\N	
+sql_features	F271	Compound character literals			YES	\N	
+sql_features	F281	LIKE enhancements			YES	\N	
+sql_features	F291	UNIQUE predicate			NO	\N	
+sql_features	F292	UNIQUE null treatment			YES	\N	
+sql_features	F301	CORRESPONDING in query expressions			NO	\N	
+sql_features	F302	INTERSECT table operator			YES	\N	
+sql_features	F303	INTERSECT DISTINCT table operator			YES	\N	
+sql_features	F304	EXCEPT ALL table operator			YES	\N	
+sql_features	F305	INTERSECT ALL table operator			YES	\N	
+sql_features	F311	Schema definition statement			YES	\N	
+sql_features	F311	Schema definition statement	01	CREATE SCHEMA	YES	\N	
+sql_features	F311	Schema definition statement	02	CREATE TABLE for persistent base tables	YES	\N	
+sql_features	F311	Schema definition statement	03	CREATE VIEW	YES	\N	
+sql_features	F311	Schema definition statement	04	CREATE VIEW: WITH CHECK OPTION	YES	\N	
+sql_features	F311	Schema definition statement	05	GRANT statement	YES	\N	
+sql_features	F312	MERGE statement			YES	\N	
+sql_features	F313	Enhanced MERGE statement			YES	\N	
+sql_features	F314	MERGE statement with DELETE branch			YES	\N	
+sql_features	F321	User authorization			YES	\N	
+sql_features	F341	Usage tables			YES	\N	
+sql_features	F361	Subprogram support			YES	\N	
+sql_features	F381	Extended schema manipulation			YES	\N	
+sql_features	F382	Alter column data type			YES	\N	
+sql_features	F383	Set column not null clause			YES	\N	
+sql_features	F384	Drop identity property clause			YES	\N	
+sql_features	F385	Drop column generation expression clause			YES	\N	
+sql_features	F386	Set identity column generation clause			YES	\N	
+sql_features	F387	ALTER TABLE statement: ALTER COLUMN clause			YES	\N	
+sql_features	F388	ALTER TABLE statement: ADD/DROP CONSTRAINT clause			YES	\N	
+sql_features	F391	Long identifiers			YES	\N	
+sql_features	F392	Unicode escapes in identifiers			YES	\N	
+sql_features	F393	Unicode escapes in literals			YES	\N	
+sql_features	F394	Optional normal form specification			YES	\N	
+sql_features	F401	Extended joined table			YES	\N	
+sql_features	F402	Named column joins for LOBs, arrays, and multisets			YES	\N	
+sql_features	F403	Partitioned join tables			NO	\N	
+sql_features	F404	Range variable for common column names			YES	\N	
+sql_features	F405	NATURAL JOIN			YES	\N	
+sql_features	F406	FULL OUTER JOIN			YES	\N	
+sql_features	F407	CROSS JOIN			YES	\N	
+sql_features	F411	Time zone specification			YES	\N	differences regarding literal interpretation
+sql_features	F421	National character			YES	\N	
+sql_features	F431	Read-only scrollable cursors			YES	\N	
+sql_features	F432	FETCH with explicit NEXT			YES	\N	
+sql_features	F433	FETCH FIRST			YES	\N	
+sql_features	F434	FETCH LAST			YES	\N	
+sql_features	F435	FETCH PRIOR			YES	\N	
+sql_features	F436	FETCH ABSOLUTE			YES	\N	
+sql_features	F437	FETCH RELATIVE			YES	\N	
+sql_features	F438	Scrollable cursors			YES	\N	
+sql_features	F441	Extended set function support			YES	\N	
+sql_features	F442	Mixed column references in set functions			YES	\N	
+sql_features	F451	Character set definition			NO	\N	
+sql_features	F461	Named character sets			NO	\N	
+sql_features	F471	Scalar subquery values			YES	\N	
+sql_features	F481	Expanded NULL predicate			YES	\N	
+sql_features	F491	Constraint management			YES	\N	
+sql_features	F492	Optional table constraint enforcement			NO	\N	
+sql_features	F501	Features and conformance views			YES	\N	
+sql_features	F501	Features and conformance views	01	SQL_FEATURES view	YES	\N	
+sql_features	F501	Features and conformance views	02	SQL_SIZING view	YES	\N	
+sql_features	F502	Enhanced documentation tables			YES	\N	
+sql_features	F521	Assertions			NO	\N	
+sql_features	F531	Temporary tables			YES	\N	
+sql_features	F555	Enhanced seconds precision			YES	\N	
+sql_features	F561	Full value expressions			YES	\N	
+sql_features	F571	Truth value tests			YES	\N	
+sql_features	F591	Derived tables			YES	\N	
+sql_features	F611	Indicator data types			YES	\N	
+sql_features	F641	Row and table constructors			YES	\N	
+sql_features	F651	Catalog name qualifiers			YES	\N	
+sql_features	F661	Simple tables			YES	\N	
+sql_features	F671	Subqueries in CHECK constraints			NO	\N	intentionally omitted
+sql_features	F672	Retrospective CHECK constraints			YES	\N	
+sql_features	F673	Reads SQL-data routine invocations in CHECK constraints			NO	\N	
+sql_features	F690	Collation support			YES	\N	
+sql_features	F692	Extended collation support			YES	\N	
+sql_features	F693	SQL-session and client module collations			NO	\N	
+sql_features	F695	Translation support			NO	\N	
+sql_features	F696	Additional translation documentation			NO	\N	
+sql_features	F701	Referential update actions			YES	\N	
+sql_features	F711	ALTER domain			YES	\N	
+sql_features	F721	Deferrable constraints			NO	\N	foreign and unique keys only
+sql_features	F731	INSERT column privileges			YES	\N	
+sql_features	F741	Referential MATCH types			NO	\N	no partial match yet
+sql_features	F751	View CHECK enhancements			YES	\N	
+sql_features	F761	Session management			YES	\N	
+sql_features	F762	CURRENT_CATALOG			YES	\N	
+sql_features	F763	CURRENT_SCHEMA			YES	\N	
+sql_features	F771	Connection management			YES	\N	
+sql_features	F781	Self-referencing operations			YES	\N	
+sql_features	F791	Insensitive cursors			YES	\N	
+sql_features	F801	Full set function			YES	\N	
+sql_features	F812	Basic flagging			NO	\N	
+sql_features	F813	Extended flagging			NO	\N	
+sql_features	F821	Local table references			NO	\N	
+sql_features	F831	Full cursor update			NO	\N	
+sql_features	F832	Updatable scrollable cursors			NO	\N	
+sql_features	F833	Updatable ordered cursors			NO	\N	
+sql_features	F841	LIKE_REGEX predicate			NO	\N	consider regexp_like()
+sql_features	F842	OCCURRENCES_REGEX function			NO	\N	consider regexp_matches()
+sql_features	F843	POSITION_REGEX function			NO	\N	consider regexp_instr()
+sql_features	F844	SUBSTRING_REGEX function			NO	\N	consider regexp_substr()
+sql_features	F845	TRANSLATE_REGEX function			NO	\N	consider regexp_replace()
+sql_features	F846	Octet support in regular expression operators			NO	\N	
+sql_features	F847	Non-constant regular expressions			NO	\N	
+sql_features	F850	Top-level ORDER BY in query expression			YES	\N	
+sql_features	F851	ORDER BY in subqueries			YES	\N	
+sql_features	F852	Top-level ORDER BY in views			YES	\N	
+sql_features	F855	Nested ORDER BY in query expression			YES	\N	
+sql_features	F856	Nested FETCH FIRST in query expression			YES	\N	
+sql_features	F857	Top-level FETCH FIRST in query expression			YES	\N	
+sql_features	F858	FETCH FIRST in subqueries			YES	\N	
+sql_features	F859	Top-level FETCH FIRST in views			YES	\N	
+sql_features	F860	Dynamic FETCH FIRST row count			YES	\N	
+sql_features	F861	Top-level OFFSET in query expression			YES	\N	
+sql_features	F862	OFFSET in subqueries			YES	\N	
+sql_features	F863	Nested OFFSET in query expression			YES	\N	
+sql_features	F864	Top-level OFFSET in views			YES	\N	
+sql_features	F865	Dynamic offset row count in OFFSET			YES	\N	
+sql_features	F866	FETCH FIRST clause: PERCENT option			NO	\N	
+sql_features	F867	FETCH FIRST clause: WITH TIES option			YES	\N	
+sql_features	F868	ORDER BY in grouped table			YES	\N	
+sql_features	F869	SQL implementation info population			YES	\N	
+sql_features	R010	Row pattern recognition: FROM clause			NO	\N	
+sql_features	R020	Row pattern recognition: WINDOW clause			NO	\N	
+sql_features	R030	Row pattern recognition: full aggregate support			NO	\N	
+sql_features	S011	Distinct data types			NO	\N	
+sql_features	S011	Distinct data types	01	USER_DEFINED_TYPES view	NO	\N	
+sql_features	S023	Basic structured types			NO	\N	
+sql_features	S024	Enhanced structured types			NO	\N	
+sql_features	S025	Final structured types			NO	\N	
+sql_features	S026	Self-referencing structured types			NO	\N	
+sql_features	S027	Create method by specific method name			NO	\N	
+sql_features	S028	Permutable UDT options list			NO	\N	
+sql_features	S041	Basic reference types			NO	\N	
+sql_features	S043	Enhanced reference types			NO	\N	
+sql_features	S051	Create table of type			NO	\N	partially supported
+sql_features	S071	SQL paths in function and type name resolution			YES	\N	
+sql_features	S081	Subtables			NO	\N	
+sql_features	S090	Minimal array support			YES	\N	
+sql_features	S091	Basic array support			NO	\N	partially supported
+sql_features	S092	Arrays of user-defined types			YES	\N	
+sql_features	S093	Arrays of distinct types			NO	\N	
+sql_features	S094	Arrays of reference types			NO	\N	
+sql_features	S095	Array constructors by query			YES	\N	
+sql_features	S096	Optional array bounds			YES	\N	
+sql_features	S097	Array element assignment			NO	\N	
+sql_features	S098	ARRAY_AGG			YES	\N	
+sql_features	S099	Array expressions			YES	\N	
+sql_features	S111	ONLY in query expressions			YES	\N	
+sql_features	S151	Type predicate			NO	\N	see pg_typeof()
+sql_features	S161	Subtype treatment			NO	\N	
+sql_features	S162	Subtype treatment for references			NO	\N	
+sql_features	S201	SQL-invoked routines on arrays			YES	\N	
+sql_features	S202	SQL-invoked routines on multisets			NO	\N	
+sql_features	S203	Array parameters			YES	\N	
+sql_features	S204	Array as result type of functions			YES	\N	
+sql_features	S211	User-defined cast functions			YES	\N	
+sql_features	S231	Structured type locators			NO	\N	
+sql_features	S232	Array locators			NO	\N	
+sql_features	S233	Multiset locators			NO	\N	
+sql_features	S241	Transform functions			NO	\N	
+sql_features	S242	Alter transform statement			NO	\N	
+sql_features	S251	User-defined orderings			NO	\N	
+sql_features	S261	Specific type method			NO	\N	
+sql_features	S271	Basic multiset support			NO	\N	
+sql_features	S272	Multisets of user-defined types			NO	\N	
+sql_features	S274	Multisets of reference types			NO	\N	
+sql_features	S275	Advanced multiset support			NO	\N	
+sql_features	S281	Nested collection types			NO	\N	
+sql_features	S291	Unique constraint on entire row			NO	\N	
+sql_features	S301	Enhanced UNNEST			YES	\N	
+sql_features	S401	Distinct types based on array types			NO	\N	
+sql_features	S402	Distinct types based on multiset types			NO	\N	
+sql_features	S403	ARRAY_MAX_CARDINALITY			NO	\N	
+sql_features	S404	TRIM_ARRAY			YES	\N	
+sql_features	T011	Timestamp in Information Schema			NO	\N	
+sql_features	T021	BINARY and VARBINARY data types			NO	\N	
+sql_features	T022	Advanced support for BINARY and VARBINARY data types			NO	\N	
+sql_features	T023	Compound binary literals			NO	\N	
+sql_features	T024	Spaces in binary literals			NO	\N	
+sql_features	T031	BOOLEAN data type			YES	\N	
+sql_features	T039	CLOB locator: non-holdable			NO	\N	
+sql_features	T040	Concatenation of CLOBs			NO	\N	
+sql_features	T041	Basic LOB data type support			NO	\N	
+sql_features	T042	Extended LOB data type support			NO	\N	
+sql_features	T043	Multiplier T			NO	\N	
+sql_features	T044	Multiplier P			NO	\N	
+sql_features	T045	BLOB data type			NO	\N	
+sql_features	T046	CLOB data type			NO	\N	
+sql_features	T047	POSITION, OCTET_LENGTH, TRIM, and SUBSTRING for BLOBs			NO	\N	
+sql_features	T048	Concatenation of BLOBs			NO	\N	
+sql_features	T049	BLOB locator: non-holdable			NO	\N	
+sql_features	T050	POSITION, CHAR_LENGTH, OCTET_LENGTH, LOWER, TRIM, UPPER, and SUBSTRING for CLOBs			NO	\N	
+sql_features	T051	Row types			NO	\N	
+sql_features	T053	Explicit aliases for all-fields reference			NO	\N	
+sql_features	T054	GREATEST and LEAST			YES	\N	different null handling
+sql_features	T055	String padding functions			YES	\N	
+sql_features	T056	Multi-character TRIM functions			YES	\N	
+sql_features	T061	UCS support			YES	\N	
+sql_features	T062	Character length units			NO	\N	
+sql_features	T071	BIGINT data type			YES	\N	
+sql_features	T076	DECFLOAT data type			NO	\N	
+sql_features	T081	Optional string types maximum length			YES	\N	
+sql_features	T101	Enhanced nullability determination			NO	\N	
+sql_features	T111	Updatable joins, unions, and columns			NO	\N	
+sql_features	T121	WITH (excluding RECURSIVE) in query expression			YES	\N	
+sql_features	T122	WITH (excluding RECURSIVE) in subquery			YES	\N	
+sql_features	T131	Recursive query			YES	\N	
+sql_features	T132	Recursive query in subquery			YES	\N	
+sql_features	T133	Enhanced cycle mark values			YES	\N	
+sql_features	T141	SIMILAR predicate			YES	\N	
+sql_features	T151	DISTINCT predicate			YES	\N	
+sql_features	T152	DISTINCT predicate with negation			YES	\N	
+sql_features	T171	LIKE clause in table definition			YES	\N	
+sql_features	T172	AS subquery clause in table definition			YES	\N	
+sql_features	T173	Extended LIKE clause in table definition			YES	\N	
+sql_features	T174	Identity columns			YES	\N	
+sql_features	T175	Generated columns			NO	\N	mostly supported
+sql_features	T176	Sequence generator support			NO	\N	supported except for NEXT VALUE FOR
+sql_features	T177	Sequence generator support: simple restart option			YES	\N	
+sql_features	T178	Identity columns: simple restart option			YES	\N	
+sql_features	T180	System-versioned tables			NO	\N	
+sql_features	T181	Application-time period tables			NO	\N	
+sql_features	T191	Referential action RESTRICT			YES	\N	
+sql_features	T200	Trigger DDL			NO	\N	similar but not fully compatible
+sql_features	T201	Comparable data types for referential constraints			YES	\N	
+sql_features	T211	Basic trigger capability			NO	\N	
+sql_features	T212	Enhanced trigger capability			YES	\N	
+sql_features	T213	INSTEAD OF triggers			YES	\N	
+sql_features	T214	BEFORE triggers			YES	\N	
+sql_features	T215	AFTER triggers			YES	\N	
+sql_features	T216	Ability to require true search condition before trigger is invoked			YES	\N	
+sql_features	T217	TRIGGER privilege			YES	\N	
+sql_features	T218	Multiple triggers for the same event executed in the order created			NO	\N	intentionally omitted
+sql_features	T231	Sensitive cursors			NO	\N	
+sql_features	T241	START TRANSACTION statement			YES	\N	
+sql_features	T251	SET TRANSACTION statement: LOCAL option			NO	\N	
+sql_features	T261	Chained transactions			YES	\N	
+sql_features	T262	Multiple server transactions			NO	\N	
+sql_features	T271	Savepoints			YES	\N	
+sql_features	T272	Enhanced savepoint management			NO	\N	
+sql_features	T281	SELECT privilege with column granularity			YES	\N	
+sql_features	T285	Enhanced derived column names			YES	\N	
+sql_features	T301	Functional dependencies			NO	\N	partially supported
+sql_features	T312	OVERLAY function			YES	\N	
+sql_features	T321	Basic SQL-invoked routines			NO	\N	partially supported
+sql_features	T321	Basic SQL-invoked routines	01	User-defined functions with no overloading	YES	\N	
+sql_features	T321	Basic SQL-invoked routines	02	User-defined stored procedures with no overloading	YES	\N	
+sql_features	T321	Basic SQL-invoked routines	03	Function invocation	YES	\N	
+sql_features	T321	Basic SQL-invoked routines	04	CALL statement	YES	\N	
+sql_features	T321	Basic SQL-invoked routines	05	RETURN statement	YES	\N	
+sql_features	T321	Basic SQL-invoked routines	06	ROUTINES view	YES	\N	
+sql_features	T321	Basic SQL-invoked routines	07	PARAMETERS view	YES	\N	
+sql_features	T322	Declared data type attributes			NO	\N	
+sql_features	T323	Explicit security for external routines			YES	\N	
+sql_features	T324	Explicit security for SQL routines			NO	\N	
+sql_features	T325	Qualified SQL parameter references			YES	\N	
+sql_features	T326	Table functions			NO	\N	
+sql_features	T331	Basic roles			YES	\N	
+sql_features	T332	Extended roles			YES	\N	
+sql_features	T341	Overloading of SQL-invoked functions and SQL-invoked procedures			YES	\N	
+sql_features	T351	Bracketed comments			YES	\N	
+sql_features	T431	Extended grouping capabilities			YES	\N	
+sql_features	T432	Nested and concatenated GROUPING SETS			YES	\N	
+sql_features	T433	Multi-argument GROUPING function			YES	\N	
+sql_features	T434	GROUP BY DISTINCT			YES	\N	
+sql_features	T441	ABS and MOD functions			YES	\N	
+sql_features	T461	Symmetric BETWEEN predicate			YES	\N	
+sql_features	T471	Result sets return value			NO	\N	
+sql_features	T472	DESCRIBE CURSOR			NO	\N	
+sql_features	T491	LATERAL derived table			YES	\N	
+sql_features	T495	Combined data change and retrieval			NO	\N	different syntax
+sql_features	T501	Enhanced EXISTS predicate			YES	\N	
+sql_features	T502	Period predicates			NO	\N	
+sql_features	T511	Transaction counts			NO	\N	
+sql_features	T521	Named arguments in CALL statement			YES	\N	
+sql_features	T522	Default values for IN parameters of SQL-invoked procedures			NO	\N	supported except DEFAULT key word in invocation
+sql_features	T523	Default values for INOUT parameters of SQL-invoked procedures			YES	\N	
+sql_features	T524	Named arguments in routine invocations other than a CALL statement			YES	\N	
+sql_features	T525	Default values for parameters of SQL-invoked functions			YES	\N	
+sql_features	T551	Optional key words for default syntax			YES	\N	
+sql_features	T561	Holdable locators			NO	\N	
+sql_features	T571	Array-returning external SQL-invoked functions			NO	\N	
+sql_features	T572	Multiset-returning external SQL-invoked functions			NO	\N	
+sql_features	T581	Regular expression substring function			YES	\N	
+sql_features	T591	UNIQUE constraints of possibly null columns			YES	\N	
+sql_features	T601	Local cursor references			NO	\N	
+sql_features	T611	Elementary OLAP operations			YES	\N	
+sql_features	T612	Advanced OLAP operations			YES	\N	
+sql_features	T613	Sampling			YES	\N	
+sql_features	T614	NTILE function			YES	\N	
+sql_features	T615	LEAD and LAG functions			YES	\N	
+sql_features	T616	Null treatment option for LEAD and LAG functions			NO	\N	
+sql_features	T617	FIRST_VALUE and LAST_VALUE functions			YES	\N	
+sql_features	T618	NTH_VALUE function			NO	\N	function exists, but some options missing
+sql_features	T619	Nested window functions			NO	\N	
+sql_features	T620	WINDOW clause: GROUPS option			YES	\N	
+sql_features	T621	Enhanced numeric functions			YES	\N	
+sql_features	T622	Trigonometric functions			YES	\N	
+sql_features	T623	General logarithm functions			YES	\N	
+sql_features	T624	Common logarithm functions			YES	\N	
+sql_features	T625	LISTAGG			NO	\N	
+sql_features	T626	ANY_VALUE			YES	\N	
+sql_features	T627	Window framed COUNT DISTINCT			YES	\N	
+sql_features	T631	IN predicate with one list element			YES	\N	
+sql_features	T641	Multiple column assignment			NO	\N	only some syntax variants supported
+sql_features	T651	SQL-schema statements in SQL routines			YES	\N	
+sql_features	T652	SQL-dynamic statements in SQL routines			NO	\N	
+sql_features	T653	SQL-schema statements in external routines			YES	\N	
+sql_features	T654	SQL-dynamic statements in external routines			NO	\N	
+sql_features	T655	Cyclically dependent routines			YES	\N	
+sql_features	T661	Non-decimal integer literals			YES	\N	
+sql_features	T662	Underscores in numeric literals			YES	\N	
+sql_features	T670	Schema and data statement mixing			YES	\N	
+sql_features	T801	JSON data type			NO	\N	
+sql_features	T802	Enhanced JSON data type			NO	\N	
+sql_features	T803	String-based JSON			YES	\N	
+sql_features	T811	Basic SQL/JSON constructor functions			YES	\N	
+sql_features	T812	SQL/JSON: JSON_OBJECTAGG			YES	\N	
+sql_features	T813	SQL/JSON: JSON_ARRAYAGG with ORDER BY			YES	\N	
+sql_features	T814	Colon in JSON_OBJECT or JSON_OBJECTAGG			YES	\N	
+sql_features	T821	Basic SQL/JSON query operators			YES	\N	
+sql_features	T822	SQL/JSON: IS JSON WITH UNIQUE KEYS predicate			YES	\N	
+sql_features	T823	SQL/JSON: PASSING clause			YES	\N	
+sql_features	T824	JSON_TABLE: specific PLAN clause			NO	\N	
+sql_features	T825	SQL/JSON: ON EMPTY and ON ERROR clauses			YES	\N	
+sql_features	T826	General value expression in ON ERROR or ON EMPTY clauses			YES	\N	
+sql_features	T827	JSON_TABLE: sibling NESTED COLUMNS clauses			YES	\N	
+sql_features	T828	JSON_QUERY			YES	\N	
+sql_features	T829	JSON_QUERY: array wrapper options			YES	\N	
+sql_features	T830	Enforcing unique keys in SQL/JSON constructor functions			YES	\N	
+sql_features	T831	SQL/JSON path language: strict mode			YES	\N	
+sql_features	T832	SQL/JSON path language: item method			YES	\N	
+sql_features	T833	SQL/JSON path language: multiple subscripts			YES	\N	
+sql_features	T834	SQL/JSON path language: wildcard member accessor			YES	\N	
+sql_features	T835	SQL/JSON path language: filter expressions			YES	\N	
+sql_features	T836	SQL/JSON path language: starts with predicate			YES	\N	
+sql_features	T837	SQL/JSON path language: regex_like predicate			YES	\N	
+sql_features	T838	JSON_TABLE: PLAN DEFAULT clause			NO	\N	
+sql_features	T839	Formatted cast of datetimes to/from character strings			NO	\N	
+sql_features	T840	Hex integer literals in SQL/JSON path language			YES	\N	
+sql_features	T851	SQL/JSON: optional keywords for default syntax			YES	\N	
+sql_features	T860	SQL/JSON simplified accessor: column reference only			NO	\N	
+sql_features	T861	SQL/JSON simplified accessor: case-sensitive JSON member accessor			NO	\N	
+sql_features	T862	SQL/JSON simplified accessor: wildcard member accessor			NO	\N	
+sql_features	T863	SQL/JSON simplified accessor: single-quoted string literal as member accessor			NO	\N	
+sql_features	T864	SQL/JSON simplified accessor			NO	\N	
+sql_features	T865	SQL/JSON item method: bigint()			YES	\N	
+sql_features	T866	SQL/JSON item method: boolean()			YES	\N	
+sql_features	T867	SQL/JSON item method: date()			YES	\N	
+sql_features	T868	SQL/JSON item method: decimal()			YES	\N	
+sql_features	T869	SQL/JSON item method: decimal() with precision and scale			YES	\N	
+sql_features	T870	SQL/JSON item method: integer()			YES	\N	
+sql_features	T871	SQL/JSON item method: number()			YES	\N	
+sql_features	T872	SQL/JSON item method: string()			YES	\N	
+sql_features	T873	SQL/JSON item method: time()			YES	\N	
+sql_features	T874	SQL/JSON item method: time_tz()			YES	\N	
+sql_features	T875	SQL/JSON item method: time precision			YES	\N	
+sql_features	T876	SQL/JSON item method: timestamp()			YES	\N	
+sql_features	T877	SQL/JSON item method: timestamp_tz()			YES	\N	
+sql_features	T878	SQL/JSON item method: timestamp precision			YES	\N	
+sql_features	T879	JSON in equality operations			YES	\N	with jsonb
+sql_features	T880	JSON in grouping operations			YES	\N	with jsonb
+sql_features	T881	JSON in ordering operations			NO	\N	with jsonb, partially supported
+sql_features	T882	JSON in multiset element grouping operations			NO	\N	
+sql_features	M001	Datalinks			NO	\N	
+sql_features	M002	Datalinks via SQL/CLI			NO	\N	
+sql_features	M003	Datalinks via Embedded SQL			NO	\N	
+sql_features	M004	Foreign data support			NO	\N	partially supported
+sql_features	M005	Foreign schema support			NO	\N	
+sql_features	M006	GetSQLString routine			NO	\N	
+sql_features	M007	TransmitRequest			NO	\N	
+sql_features	M009	GetOpts and GetStatistics routines			NO	\N	
+sql_features	M010	Foreign-data wrapper support			NO	\N	different API
+sql_features	M011	Datalinks via Ada			NO	\N	
+sql_features	M012	Datalinks via C			NO	\N	
+sql_features	M013	Datalinks via COBOL			NO	\N	
+sql_features	M014	Datalinks via Fortran			NO	\N	
+sql_features	M015	Datalinks via M			NO	\N	
+sql_features	M016	Datalinks via Pascal			NO	\N	
+sql_features	M017	Datalinks via PL/I			NO	\N	
+sql_features	M018	Foreign-data wrapper interface routines in Ada			NO	\N	
+sql_features	M019	Foreign-data wrapper interface routines in C			NO	\N	different API
+sql_features	M020	Foreign-data wrapper interface routines in COBOL			NO	\N	
+sql_features	M021	Foreign-data wrapper interface routines in Fortran			NO	\N	
+sql_features	M022	Foreign-data wrapper interface routines in MUMPS			NO	\N	
+sql_features	M023	Foreign-data wrapper interface routines in Pascal			NO	\N	
+sql_features	M024	Foreign-data wrapper interface routines in PL/I			NO	\N	
+sql_features	M030	SQL-server foreign data support			NO	\N	
+sql_features	M031	Foreign-data wrapper general routines			NO	\N	
+sql_features	X010	XML type			YES	\N	
+sql_features	X011	Arrays of XML type			YES	\N	
+sql_features	X012	Multisets of XML type			NO	\N	
+sql_features	X013	Distinct types of XML type			NO	\N	
+sql_features	X014	Attributes of XML type			YES	\N	
+sql_features	X015	Fields of XML type			NO	\N	
+sql_features	X016	Persistent XML values			YES	\N	
+sql_features	X020	XMLConcat			YES	\N	
+sql_features	X025	XMLCast			NO	\N	
+sql_features	X030	XMLDocument			NO	\N	
+sql_features	X031	XMLElement			YES	\N	
+sql_features	X032	XMLForest			YES	\N	
+sql_features	X034	XMLAgg			YES	\N	
+sql_features	X035	XMLAgg: ORDER BY option			YES	\N	
+sql_features	X036	XMLComment			YES	\N	
+sql_features	X037	XMLPI			YES	\N	
+sql_features	X038	XMLText			YES	\N	supported except for RETURNING
+sql_features	X040	Basic table mapping			YES	\N	
+sql_features	X041	Basic table mapping: null absent			YES	\N	
+sql_features	X042	Basic table mapping: null as nil			YES	\N	
+sql_features	X043	Basic table mapping: table as forest			YES	\N	
+sql_features	X044	Basic table mapping: table as element			YES	\N	
+sql_features	X045	Basic table mapping: with target namespace			YES	\N	
+sql_features	X046	Basic table mapping: data mapping			YES	\N	
+sql_features	X047	Basic table mapping: metadata mapping			YES	\N	
+sql_features	X048	Basic table mapping: base64 encoding of binary strings			YES	\N	
+sql_features	X049	Basic table mapping: hex encoding of binary strings			YES	\N	
+sql_features	X050	Advanced table mapping			YES	\N	
+sql_features	X051	Advanced table mapping: null absent			YES	\N	
+sql_features	X052	Advanced table mapping: null as nil			YES	\N	
+sql_features	X053	Advanced table mapping: table as forest			YES	\N	
+sql_features	X054	Advanced table mapping: table as element			YES	\N	
+sql_features	X055	Advanced table mapping: with target namespace			YES	\N	
+sql_features	X056	Advanced table mapping: data mapping			YES	\N	
+sql_features	X057	Advanced table mapping: metadata mapping			YES	\N	
+sql_features	X058	Advanced table mapping: base64 encoding of binary strings			YES	\N	
+sql_features	X059	Advanced table mapping: hex encoding of binary strings			YES	\N	
+sql_features	X060	XMLParse: character string input and CONTENT option			YES	\N	
+sql_features	X061	XMLParse: character string input and DOCUMENT option			YES	\N	
+sql_features	X065	XMLParse: binary string input and CONTENT option			NO	\N	
+sql_features	X066	XMLParse: binary string input and DOCUMENT option			NO	\N	
+sql_features	X068	XMLSerialize: BOM			NO	\N	
+sql_features	X069	XMLSerialize: INDENT			YES	\N	
+sql_features	X070	XMLSerialize: character string serialization and CONTENT option			YES	\N	
+sql_features	X071	XMLSerialize: character string serialization and DOCUMENT option			YES	\N	
+sql_features	X072	XMLSerialize: character string serialization			YES	\N	
+sql_features	X073	XMLSerialize: binary string serialization and CONTENT option			NO	\N	
+sql_features	X074	XMLSerialize: binary string serialization and DOCUMENT option			NO	\N	
+sql_features	X075	XMLSerialize: binary string serialization			NO	\N	
+sql_features	X076	XMLSerialize: VERSION			NO	\N	
+sql_features	X077	XMLSerialize: explicit ENCODING option			NO	\N	
+sql_features	X078	XMLSerialize: explicit XML declaration			NO	\N	
+sql_features	X080	Namespaces in XML publishing			NO	\N	
+sql_features	X081	Query-level XML namespace declarations			NO	\N	
+sql_features	X082	XML namespace declarations in DML			NO	\N	
+sql_features	X083	XML namespace declarations in DDL			NO	\N	
+sql_features	X084	XML namespace declarations in compound statements			NO	\N	
+sql_features	X085	Predefined namespace prefixes			NO	\N	
+sql_features	X086	XML namespace declarations in XMLTable			NO	\N	
+sql_features	X090	XML document predicate			YES	\N	
+sql_features	X091	XML content predicate			NO	\N	
+sql_features	X096	XMLExists			NO	\N	XPath 1.0 only
+sql_features	X100	Host language support for XML: CONTENT option			NO	\N	
+sql_features	X101	Host language support for XML: DOCUMENT option			NO	\N	
+sql_features	X110	Host language support for XML: VARCHAR mapping			NO	\N	
+sql_features	X111	Host language support for XML: CLOB mapping			NO	\N	
+sql_features	X112	Host language support for XML: BLOB mapping			NO	\N	
+sql_features	X113	Host language support for XML: STRIP WHITESPACE option			NO	\N	
+sql_features	X114	Host language support for XML: PRESERVE WHITESPACE option			NO	\N	
+sql_features	X120	XML parameters in SQL routines			YES	\N	
+sql_features	X121	XML parameters in external routines			YES	\N	
+sql_features	X131	Query-level XMLBINARY clause			NO	\N	
+sql_features	X132	XMLBINARY clause in DML			NO	\N	
+sql_features	X133	XMLBINARY clause in DDL			NO	\N	
+sql_features	X134	XMLBINARY clause in compound statements			NO	\N	
+sql_features	X135	XMLBINARY clause in subqueries			NO	\N	
+sql_features	X141	IS VALID predicate: data-driven case			NO	\N	
+sql_features	X142	IS VALID predicate: ACCORDING TO clause			NO	\N	
+sql_features	X143	IS VALID predicate: ELEMENT clause			NO	\N	
+sql_features	X144	IS VALID predicate: schema location			NO	\N	
+sql_features	X145	IS VALID predicate outside check constraints			NO	\N	
+sql_features	X151	IS VALID predicate: with DOCUMENT option			NO	\N	
+sql_features	X152	IS VALID predicate: with CONTENT option			NO	\N	
+sql_features	X153	IS VALID predicate: with SEQUENCE option			NO	\N	
+sql_features	X155	IS VALID predicate: NAMESPACE without ELEMENT clause			NO	\N	
+sql_features	X157	IS VALID predicate: NO NAMESPACE with ELEMENT clause			NO	\N	
+sql_features	X160	Basic Information Schema for registered XML schemas			NO	\N	
+sql_features	X161	Advanced Information Schema for registered XML schemas			NO	\N	
+sql_features	X170	XML null handling options			NO	\N	
+sql_features	X171	NIL ON NO CONTENT option			NO	\N	
+sql_features	X181	XML(DOCUMENT(UNTYPED)) type			NO	\N	
+sql_features	X182	XML(DOCUMENT(ANY)) type			NO	\N	
+sql_features	X190	XML(SEQUENCE) type			NO	\N	
+sql_features	X191	XML(DOCUMENT(XMLSCHEMA)) type			NO	\N	
+sql_features	X192	XML(CONTENT(XMLSCHEMA)) type			NO	\N	
+sql_features	X200	XMLQuery			NO	\N	
+sql_features	X201	XMLQuery: RETURNING CONTENT			NO	\N	
+sql_features	X202	XMLQuery: RETURNING SEQUENCE			NO	\N	
+sql_features	X203	XMLQuery: passing a context item			NO	\N	
+sql_features	X204	XMLQuery: initializing an XQuery variable			NO	\N	
+sql_features	X205	XMLQuery: EMPTY ON EMPTY option			NO	\N	
+sql_features	X206	XMLQuery: NULL ON EMPTY option			NO	\N	
+sql_features	X211	XML 1.1 support			NO	\N	
+sql_features	X221	XML passing mechanism BY VALUE			YES	\N	
+sql_features	X222	XML passing mechanism BY REF			NO	\N	parser accepts BY REF but ignores it; passing is always BY VALUE
+sql_features	X231	XML(CONTENT(UNTYPED)) type			NO	\N	
+sql_features	X232	XML(CONTENT(ANY)) type			NO	\N	
+sql_features	X241	RETURNING CONTENT in XML publishing			NO	\N	
+sql_features	X242	RETURNING SEQUENCE in XML publishing			NO	\N	
+sql_features	X251	Persistent XML values of XML(DOCUMENT(UNTYPED)) type			NO	\N	
+sql_features	X252	Persistent XML values of XML(DOCUMENT(ANY)) type			NO	\N	
+sql_features	X253	Persistent XML values of XML(CONTENT(UNTYPED)) type			NO	\N	
+sql_features	X254	Persistent XML values of XML(CONTENT(ANY)) type			NO	\N	
+sql_features	X255	Persistent XML values of XML(SEQUENCE) type			NO	\N	
+sql_features	X256	Persistent XML values of XML(DOCUMENT(XMLSCHEMA)) type			NO	\N	
+sql_features	X257	Persistent XML values of XML(CONTENT(XMLSCHEMA)) type			NO	\N	
+sql_features	X260	XML type: ELEMENT clause			NO	\N	
+sql_features	X261	XML type: NAMESPACE without ELEMENT clause			NO	\N	
+sql_features	X263	XML type: NO NAMESPACE with ELEMENT clause			NO	\N	
+sql_features	X264	XML type: schema location			NO	\N	
+sql_features	X271	XMLValidate: data-driven case			NO	\N	
+sql_features	X272	XMLValidate: ACCORDING TO clause			NO	\N	
+sql_features	X273	XMLValidate: ELEMENT clause			NO	\N	
+sql_features	X274	XMLValidate: schema location			NO	\N	
+sql_features	X281	XMLValidate with DOCUMENT option			NO	\N	
+sql_features	X282	XMLValidate with CONTENT option			NO	\N	
+sql_features	X283	XMLValidate with SEQUENCE option			NO	\N	
+sql_features	X284	XMLValidate: NAMESPACE without ELEMENT clause			NO	\N	
+sql_features	X286	XMLValidate: NO NAMESPACE with ELEMENT clause			NO	\N	
+sql_features	X300	XMLTable			NO	\N	XPath 1.0 only
+sql_features	X301	XMLTable: derived column list option			YES	\N	
+sql_features	X302	XMLTable: ordinality column option			YES	\N	
+sql_features	X303	XMLTable: column default option			YES	\N	
+sql_features	X304	XMLTable: passing a context item			YES	\N	must be XML DOCUMENT
+sql_features	X305	XMLTable: initializing an XQuery variable			NO	\N	
+sql_features	X400	Name and identifier mapping			YES	\N	
+sql_features	X410	Alter column data type: XML type			YES	\N	
+sql_implementation_info	10003	CATALOG NAME	\N	Y	\N
+sql_implementation_info	10004	COLLATING SEQUENCE	\N	C.UTF-8	\N
+sql_implementation_info	23	CURSOR COMMIT BEHAVIOR	1	\N	close cursors and retain prepared statements
+sql_implementation_info	2	DATA SOURCE NAME	\N		\N
+sql_implementation_info	17	DBMS NAME	\N	PostgreSQL	\N
+sql_implementation_info	26	DEFAULT TRANSACTION ISOLATION	4	\N	REPEATABLE READ
+sql_implementation_info	28	IDENTIFIER CASE	3	\N	stored in mixed case - case sensitive
+sql_implementation_info	85	NULL COLLATION	0	\N	nulls higher than non-nulls
+sql_implementation_info	13	SERVER NAME	\N		\N
+sql_implementation_info	94	SPECIAL CHARACTERS	\N		all non-ASCII characters allowed
+sql_implementation_info	46	TRANSACTION CAPABLE	2	\N	both DML and DDL
+sql_implementation_info	18	DBMS VERSION	\N	17.08.0000)	\N
+sql_parts	1	Framework (SQL/Framework)	NO	\N	
+sql_parts	2	Foundation (SQL/Foundation)	NO	\N	
+sql_parts	3	Call-Level Interface (SQL/CLI)	NO	\N	
+sql_parts	4	Persistent Stored Modules (SQL/PSM)	NO	\N	
+sql_parts	9	Management of External Data (SQL/MED)	NO	\N	
+sql_parts	10	Object Language Bindings (SQL/OLB)	NO	\N	
+sql_parts	11	Information and Definition Schema (SQL/Schemata)	NO	\N	
+sql_parts	13	Routines and Types Using the Java Programming Language (SQL/JRT)	NO	\N	
+sql_parts	14	XML-Related Specifications (SQL/XML)	NO	\N	
+sql_parts	15	Multi-Dimensional Arrays (SQL/MDA)	NO	\N	
+sql_parts	16	Property Graph Queries (SQL/PGQ)	NO	\N	
+sql_sizing	97	MAXIMUM COLUMNS IN GROUP BY	0	\N
+sql_sizing	99	MAXIMUM COLUMNS IN ORDER BY	0	\N
+sql_sizing	100	MAXIMUM COLUMNS IN SELECT	1664	\N
+sql_sizing	101	MAXIMUM COLUMNS IN TABLE	1600	\N
+sql_sizing	1	MAXIMUM CONCURRENT ACTIVITIES	0	\N
+sql_sizing	0	MAXIMUM DRIVER CONNECTIONS	\N	\N
+sql_sizing	20000	MAXIMUM STATEMENT OCTETS	0	\N
+sql_sizing	20001	MAXIMUM STATEMENT OCTETS DATA	0	\N
+sql_sizing	20002	MAXIMUM STATEMENT OCTETS SCHEMA	0	\N
+sql_sizing	106	MAXIMUM TABLES IN SELECT	0	\N
+sql_sizing	25000	MAXIMUM CURRENT DEFAULT TRANSFORM GROUP LENGTH	\N	\N
+sql_sizing	25001	MAXIMUM CURRENT TRANSFORM GROUP LENGTH	\N	\N
+sql_sizing	25002	MAXIMUM CURRENT PATH LENGTH	0	\N
+sql_sizing	25003	MAXIMUM CURRENT ROLE LENGTH	\N	\N
+sql_sizing	34	MAXIMUM CATALOG NAME LENGTH	63	Might be less, depending on character set.
+sql_sizing	30	MAXIMUM COLUMN NAME LENGTH	63	Might be less, depending on character set.
+sql_sizing	31	MAXIMUM CURSOR NAME LENGTH	63	Might be less, depending on character set.
+sql_sizing	10005	MAXIMUM IDENTIFIER LENGTH	63	Might be less, depending on character set.
+sql_sizing	32	MAXIMUM SCHEMA NAME LENGTH	63	Might be less, depending on character set.
+sql_sizing	35	MAXIMUM TABLE NAME LENGTH	63	Might be less, depending on character set.
+sql_sizing	107	MAXIMUM USER NAME LENGTH	63	Might be less, depending on character set.
+sql_sizing	25004	MAXIMUM SESSION USER LENGTH	63	Might be less, depending on character set.
+sql_sizing	25005	MAXIMUM SYSTEM USER LENGTH	63	Might be less, depending on character set.

@@ -1,0 +1,28 @@
+# strata against Postgres, SQLite and SingleStore (docs/testing.md T14): sqllogictest corpora run on
+# each engine, TPC-H and an OLTP mix timed on each. A crate of its own, so the drivers for the other
+# engines stay out of strata's dependencies.
+[package]
+name = "compare"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Not a member of the strata package's (implicit) workspace.
+[workspace]
+
+[dependencies]
+anyhow = "1.0.104"
+bytes = "1"
+futures = "0.3.34"
+# The digest postgres-protocol already builds; sqllogictest hashes long results with MD5.
+md-5 = "0.10"
+# Without TLS: every engine is on the same VM as the harness.
+mysql_async = { version = "0.37", default-features = false, features = ["minimal"] }
+# hooks: the progress handler that times out a runaway statement.
+rusqlite = { version = "0.40", features = ["bundled", "hooks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.53.3", features = ["full"] }
+tokio-postgres = "0.7.18"
+# TPC-H's dbgen in Rust: the rows themselves, so no dbgen binary or .tbl files to ship to the VMs.
+tpchgen = "4"

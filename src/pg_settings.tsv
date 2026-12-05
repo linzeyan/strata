@@ -1,0 +1,32 @@
+# Postgres 17's pg_settings of the parameters strata knows (pgvector 0.8.1's loaded), tab-separated, \N for NULL:
+# name, unit, category, short_desc, extra_desc, context, vartype, min_val, max_val, enumvals.
+application_name	\N	Reporting and Logging / What to Log	Sets the application name to be reported in statistics and logs.	\N	user	string	\N	\N	\N
+client_encoding	\N	Client Connection Defaults / Locale and Formatting	Sets the client's character set encoding.	\N	user	string	\N	\N	\N
+DateStyle	\N	Client Connection Defaults / Locale and Formatting	Sets the display format for date and time values.	Also controls interpretation of ambiguous date inputs.	user	string	\N	\N	\N
+default_text_search_config	\N	Client Connection Defaults / Locale and Formatting	Sets default text search configuration.	\N	user	string	\N	\N	\N
+default_transaction_isolation	\N	Client Connection Defaults / Statement Behavior	Sets the transaction isolation level of each new transaction.	\N	user	enum	\N	\N	{serializable,"repeatable read","read committed","read uncommitted"}
+default_transaction_read_only	\N	Client Connection Defaults / Statement Behavior	Sets the default read-only status of new transactions.	\N	user	bool	\N	\N	\N
+extra_float_digits	\N	Client Connection Defaults / Locale and Formatting	Sets the number of digits displayed for floating-point values.	This affects real, double precision, and geometric data types. A zero or negative parameter value is added to the standard number of digits (FLT_DIG or DBL_DIG as appropriate). Any value greater than zero selects precise output mode.	user	integer	-15	3	\N
+hnsw.ef_search	\N	Customized Options	Sets the size of the dynamic candidate list for search	Valid range is 1..1000.	user	integer	1	1000	\N
+hnsw.iterative_scan	\N	Customized Options	Sets the mode for iterative scans	\N	user	enum	\N	\N	{off,relaxed_order,strict_order}
+hnsw.max_scan_tuples	\N	Customized Options	Sets the max number of tuples to visit for iterative scans	\N	user	integer	1	2147483647	\N
+hnsw.scan_mem_multiplier	\N	Customized Options	Sets the multiple of work_mem to use for iterative scans	\N	user	real	1	1000	\N
+idle_in_transaction_session_timeout	ms	Client Connection Defaults / Statement Behavior	Sets the maximum allowed idle time between queries, when in a transaction.	A value of 0 turns off the timeout.	user	integer	0	2147483647	\N
+in_hot_standby	\N	Preset Options	Shows whether hot standby is currently active.	\N	internal	bool	\N	\N	\N
+integer_datetimes	\N	Preset Options	Shows whether datetimes are integer based.	\N	internal	bool	\N	\N	\N
+IntervalStyle	\N	Client Connection Defaults / Locale and Formatting	Sets the display format for interval values.	\N	user	enum	\N	\N	{postgres,postgres_verbose,sql_standard,iso_8601}
+ivfflat.iterative_scan	\N	Customized Options	Sets the mode for iterative scans	\N	user	enum	\N	\N	{off,relaxed_order}
+ivfflat.max_probes	\N	Customized Options	Sets the max number of probes for iterative scans	\N	user	integer	1	32768	\N
+ivfflat.probes	\N	Customized Options	Sets the number of probes	Valid range is 1..lists.	user	integer	1	32768	\N
+lock_timeout	ms	Client Connection Defaults / Statement Behavior	Sets the maximum allowed duration of any wait for a lock.	A value of 0 turns off the timeout.	user	integer	0	2147483647	\N
+max_identifier_length	\N	Preset Options	Shows the maximum identifier length.	\N	internal	integer	63	63	\N
+search_path	\N	Client Connection Defaults / Statement Behavior	Sets the schema search order for names that are not schema-qualified.	\N	user	string	\N	\N	\N
+server_encoding	\N	Preset Options	Shows the server (database) character set encoding.	\N	internal	string	\N	\N	\N
+server_version	\N	Preset Options	Shows the server version.	\N	internal	string	\N	\N	\N
+server_version_num	\N	Preset Options	Shows the server version as an integer.	\N	internal	integer	170008	170008	\N
+standard_conforming_strings	\N	Version and Platform Compatibility / Previous PostgreSQL Versions	Causes '...' strings to treat backslashes literally.	\N	user	bool	\N	\N	\N
+statement_timeout	ms	Client Connection Defaults / Statement Behavior	Sets the maximum allowed duration of any statement.	A value of 0 turns off the timeout.	user	integer	0	2147483647	\N
+TimeZone	\N	Client Connection Defaults / Locale and Formatting	Sets the time zone for displaying and interpreting time stamps.	\N	user	string	\N	\N	\N
+transaction_isolation	\N	Client Connection Defaults / Statement Behavior	Sets the current transaction's isolation level.	\N	user	enum	\N	\N	{serializable,"repeatable read","read committed","read uncommitted"}
+transaction_read_only	\N	Client Connection Defaults / Statement Behavior	Sets the current transaction's read-only status.	\N	user	bool	\N	\N	\N
+xmloption	\N	Client Connection Defaults / Statement Behavior	Sets whether XML data in implicit parsing and serialization operations is to be considered as documents or content fragments.	\N	user	enum	\N	\N	{content,document}

@@ -1,0 +1,112 @@
+[package]
+name = "strata"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.104"
+# Leaf workers (worker.rs, D50): Arrow batches over gRPC, streamed and cancelled with the read.
+arrow-flight = { version = "58.4", default-features = false }
+arrow-pg = { version = "0.15", features = ["datafusion"] }
+async-trait = "0.1.92"
+# Roles' SCRAM-SHA-256 verifiers (roles.rs, D78); pgwire already builds them for its SCRAM.
+aws-lc-rs = "1.7"
+base64 = "0.23"
+# Cluster::leaves, which ADD LEAF appends to while statements index it (D53).
+boxcar = "0.2.14"
+bytes = "1"
+chrono = "0.4.45"
+# The zone database for the session's TimeZone (timezone.rs); arrow-array already builds it.
+chrono-tz = "0.10"
+# Filters, projections and aggregate arguments compiled to machine code (jit.rs, D45).
+cranelift-codegen = "0.137"
+cranelift-frontend = "0.137"
+cranelift-jit = "0.137"
+cranelift-module = "0.137"
+cranelift-native = "0.137"
+datafusion = "54"
+# jsonb's operators and functions (D35); 0.55 needs DataFusion 55.
+datafusion-functions-json = "=0.54.2"
+# pg_catalog and the functions psql, pgjdbc and other clients read their metadata with.
+datafusion-pg-catalog = "0.18.3"
+# The filters and aggregates a worker evaluates, as DataFusion planned them (worker.rs).
+datafusion-proto = { version = "54.1", default-features = false }
+deadpool-postgres = "0.14.2"
+futures = "0.3.34"
+# The global allocator (main.rs, ALLOCATOR).
+mimalloc = { version = "0.1.52", default-features = false }
+# numeric without a precision, or past 28 digits, computed exactly (numeric.rs, D69); arrow and
+# rust_decimal already build them.
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
+object_store = { version = "0.13", features = ["aws"] }
+# A cursor's rows (cursor.rs); DataFusion already builds it for its spill files.
+tempfile = "3.27.0"
+# Intervals as Postgres writes them (timezone.rs, strata_text); pgwire already builds it.
+pg_interval = "0.5"
+pgwire = "0.40"
+# The worker requests; arrow-flight already builds it.
+prost = "0.14"
+# The red zone and segment size of the stacks #[recursive] grows (main.rs); sqlparser and
+# DataFusion already build it for their walks of a statement.
+recursive = "0.1.1"
+# numeric's binary format; arrow-pg already builds it with this feature to send numeric.
+rust_decimal = { version = "1.43", features = ["db-postgres"] }
+# jsonb's `?` (json.rs); already built for datafusion-functions-json.
+serde_json = "1"
+tokio = { version = "1.53.3", features = ["full"] }
+tokio-postgres = { version = "0.7.18", features = ["with-chrono-0_4"] }
+# The TLS stack pgwire already uses.
+tokio-rustls = "0.26"
+# arrow-flight's gRPC, for the worker's server and the aggregator's connections.
+tonic = { version = "0.14", default-features = false, features = ["transport", "codegen", "router"] }
+tracing = "0.1.44"
+tracing-subscriber = "0.3.23"
+# The CN of a client certificate, the role of STRATA_AUTH=cert (login.rs); pgwire already builds it
+# for SCRAM's channel binding.
+x509-certificate = "0.25"
+# XPath 1.0 for xpath and XMLEXISTS (xpath.rs) over our own tree; no dependencies of its own,
+# where sxd-xpath would bring a second XML parser.
+xpath-eval = "0.4"
+# BACKUP's copies, compressed (backup.rs); parquet already builds it.
+zstd = "0.13"
+
+[dev-dependencies]
+
+[build-dependencies]
+# PostgreSQL's regular expression library, compiled from vendor/pgregex (build.rs, regex.rs);
+# already built for other crates' C code.
+cc = "1"
+
+# pgwire 0.40.7 with the COPY FROM fixes of 0.41 (design.md D21) and Postgres' `Infinity` (T9):
+# arrow-pg 0.15 needs 0.40, and the arrow-pg that takes 0.41 needs DataFusion 55. The changes are
+# marked `strata:` in the source.
+[patch.crates-io]
+pgwire = { path = "vendor/pgwire" }
+# Integer arithmetic that fails on overflow (its src/planner.rs, `strata:`).
+datafusion-physical-expr = { path = "vendor/datafusion-physical-expr" }
+# A cast's field keeps its operand's marks but not its oid alias ones, which are its target's
+# (src/expr_schema.rs cast_output_field, `strata:`; design.md D195).
+datafusion-expr = { path = "vendor/datafusion-expr" }
+# A list scalar of an array keeps its item's marks, as the array's type has them (src/utils/mod.rs
+# SingleRowListArrayBuilder::with_field, `strata:`; design.md D196): constant folding of
+# `'{23}'::regtype[]`.
+datafusion-common = { path = "vendor/datafusion-common" }
+# Postgres's column aliases and INSERT column counts (src/planner.rs, cte.rs, statement.rs,
+# `strata:`): a shorter alias list renames the first columns, an INSERT without a column list
+# fills the first ones.
+datafusion-sql = { path = "vendor/datafusion-sql" }
+# Postgres syntax sqlparser does not read (src/parser/mod.rs, ast/mod.rs, dialect/mod.rs,
+# `strata:`): ESCAPE of any expression, BETWEEN SYMMETRIC, substring's SIMILAR, and FETCH FIRST as
+# Postgres's grammar has it.
+sqlparser = { path = "vendor/sqlparser" }
+# Zones' daylight saving time past 2099, where its precomputed transitions end: their POSIX TZ
+# rules, as Postgres's localtime.c (src/posix.rs, prebuilt/footers.rs, `strata:`).
+chrono-tz = { path = "vendor/chrono-tz" }
+# Client catalog queries' compatibility parser without its ANY/ALL → array_contains rewrite
+# (src/sql/parser.rs, `strata:`).
+datafusion-pg-catalog = { path = "vendor/datafusion-pg-catalog" }
+# libxml2 2.9's numbers, which Postgres's xpath has (src/value.rs, lexer.rs, `strata:`): literals
+# and strings with an exponent and libxml2's rounding, numbers written as xmlXPathFormatNumber.
+xpath-eval = { path = "vendor/xpath-eval" }
