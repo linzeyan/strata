@@ -59,6 +59,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - name: Add swap
+        if: matrix.arch == 'arm64'
+        run: |
+          free -h
+          df -h /
+          sudo fallocate -l 16G /swap-build
+          sudo chmod 600 /swap-build
+          sudo mkswap /swap-build
+          sudo swapon /swap-build
+          free -h
       # Compiled on the runner, whose glibc (Ubuntu 24.04's 2.39) is the oldest the binary runs
       # with; the image's Debian 13 has a newer one.
       - name: Build
