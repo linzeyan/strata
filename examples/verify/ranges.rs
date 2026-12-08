@@ -71,6 +71,11 @@ const STATEMENTS: &[&str] = &[
     "SELECT int4range(NULL, NULL), int4range(NULL, 5, '[]'), int8range(1, 9223372036854775806, '[]'), \
      int4range(1, 5, '()'), int8range(5, 5, '[]'), tsrange('2020-01-01', '2020-01-02', '(]'), \
      tstzrange('2020-01-01', NULL)",
+    "SELECT '[1.5,1.5)'::numrange, '(1.5,1.5]'::numrange, numrange(1.5, 1.5, '()'), \
+     '[1.5,1.5]'::numrange, '[1,1)'::int4range, int4range(1, 1, '(]'), \
+     daterange('2020-01-01', '2020-01-01'), '[2020-01-01,2020-01-01)'::tsrange, \
+     '[infinity,infinity]'::daterange, daterange('-infinity', '-infinity', '[]'), \
+     daterange('infinity', 'infinity'), isempty('[infinity,infinity]'::daterange)",
     "SELECT '[2,1]'::int4range",
     "SELECT 'x'::int4range",
     "SELECT '[1,2'::int4range",
@@ -250,13 +255,75 @@ const SEGMENTS: &[&str] = &[
     "SELECT k FROM mrc WHERE m - '{[2,3)}' &> '{[0,1)}' ORDER BY k",
 ];
 
+const OPERAND_COLUMNS: &str = "k int PRIMARY KEY, r numrange, i int4range, d daterange";
+
+/// Ranges at each other's bounds, inclusive and exclusive, empty and unbounded: every pair of
+/// them tells each operator's comparisons of bounds apart.
+const OPERANDS: &str = "(1, '[1,3]', '[1,3]', '[2020-01-01,2020-01-03]'), \
+     (2, '[1,3)', '[1,3)', '[2020-01-01,2020-01-03)'), (3, '(1,3]', '(1,3]', '(2020-01-01,2020-01-03]'), \
+     (4, '(1,3)', '(1,3)', '(2020-01-01,2020-01-03)'), (5, '[3,5]', '[3,5]', '[2020-01-03,2020-01-05]'), \
+     (6, '(3,5)', '(3,5)', '(2020-01-03,2020-01-05)'), (7, '[0,1]', '[0,1]', '[2019-12-31,2020-01-01]'), \
+     (8, '[1,1]', '[1,1]', '[2020-01-01,2020-01-01]'), (9, 'empty', 'empty', 'empty'), \
+     (10, '(,3)', '(,3)', '(,2020-01-03)'), (11, '[3,)', '[3,)', '[2020-01-03,)'), \
+     (12, '(,)', '(,)', '(,)'), (13, '[2,2.5]', '[4,6)', '[2020-01-04,infinity]'), \
+     (14, '[2.5,3]', '[6,7]', '[infinity,infinity]'), (15, NULL, NULL, '(-infinity,2020-01-01]')";
+
+/// Each operator of two ranges and of two multiranges between every pair of OPERANDS of `{t}`,
+/// computed by strata (rowstore and columnstore alike); and each in a WHERE the leaves are sent.
+fn operator_statements(t: &str) -> Vec<String> {
+    let mut statements = Vec::new();
+    for c in ["r", "i", "d"] {
+        statements.push(format!(
+            "SELECT a.k, b.k, a.{c} @> b.{c}, a.{c} <@ b.{c}, a.{c} && b.{c}, a.{c} << b.{c}, \
+             a.{c} >> b.{c}, a.{c} &< b.{c}, a.{c} &> b.{c}, a.{c} -|- b.{c}, a.{c} * b.{c}, \
+             range_merge(a.{c}, b.{c}) FROM {t} a, {t} b ORDER BY 1, 2"
+        ));
+        statements.push(format!(
+            "SELECT a.k, b.k, multirange(a.{c}) - multirange(b.{c}), \
+             multirange(a.{c}) + multirange(b.{c}), multirange(a.{c}) * multirange(b.{c}), \
+             multirange(a.{c}) @> multirange(b.{c}), multirange(a.{c}) <@ multirange(b.{c}) \
+             FROM {t} a, {t} b ORDER BY 1, 2"
+        ));
+    }
+    // Containment of multiranges of several ranges: of each range of one, by some range of the
+    // other.
+    statements.push(format!(
+        "SELECT a.k, b.k, nummultirange(a.r, '[10,11]') @> nummultirange(b.r, '[10,11)'), \
+         nummultirange(a.r) @> nummultirange(b.r, '[30,31]'), \
+         nummultirange(a.r, '[30,31]') <@ nummultirange(b.r), \
+         nummultirange(b.r, '[20,21]') <@ nummultirange(a.r, '[20,21]'), \
+         nummultirange(a.r, '[40,41]') - nummultirange(b.r) FROM {t} a, {t} b \
+         WHERE a.r IS NOT NULL AND b.r IS NOT NULL ORDER BY 1, 2"
+    ));
+    // A NULL range is a NULL multirange of one, a member of several (22004).
+    statements.push(format!(
+        "SELECT k, int4multirange(i), int4multirange(i, '[1,2)') IS NULL FROM {t} WHERE k = 14"
+    ));
+    statements.push(format!(
+        "SELECT k, int4multirange(i), int4multirange(i, '[1,2)') FROM {t} WHERE k = 15"
+    ));
+    for op in ["@>", "<@", "&&", "<<", ">>", "&<", "&>", "-|-"] {
+        statements.push(format!(
+            "SELECT k FROM {t} WHERE r {op} '[3,5]'::numrange OR i {op} '[3,5)'::int4range \
+             ORDER BY k"
+        ));
+        statements.push(format!(
+            "SELECT k FROM {t} WHERE d {op} '[2020-01-03,2020-01-05)'::daterange ORDER BY k"
+        ));
+    }
+    statements
+}
+
 pub(crate) async fn checks(ctx: &Ctx, report: &mut Report) -> Result<()> {
     let tables = format!(
         "CREATE TABLE rng ({COLUMNS}); CREATE TABLE rngc ({COLUMNS}) WITH (storage = 'columnstore'); \
          CREATE TABLE rngd (k int PRIMARY KEY, i int4range DEFAULT '[1,5]', \
          d daterange DEFAULT '(2020-01-01,2020-02-01]'); \
          INSERT INTO rngd (k) VALUES (1); CREATE TABLE mr ({MULTI_COLUMNS}); \
-         CREATE TABLE mrc ({MULTI_COLUMNS}) WITH (storage = 'columnstore')"
+         CREATE TABLE mrc ({MULTI_COLUMNS}) WITH (storage = 'columnstore'); \
+         CREATE TABLE rop ({OPERAND_COLUMNS}); \
+         CREATE TABLE ropc ({OPERAND_COLUMNS}) WITH (storage = 'columnstore'); \
+         INSERT INTO rop VALUES {OPERANDS}; INSERT INTO ropc VALUES {OPERANDS}"
     );
     exec(&ctx.agg, &tables).await?;
     let result = async {
@@ -283,8 +350,15 @@ pub(crate) async fn checks(ctx: &Ctx, report: &mut Report) -> Result<()> {
         postgres.extend(copies(&oracle).await?);
         wait_flushed(ctx, "rngc").await?;
         wait_flushed(ctx, "mrc").await?;
+        wait_flushed(ctx, "ropc").await?;
         strata.extend(answered(&strata_client, SEGMENTS, true).await);
         postgres.extend(answered(&oracle, SEGMENTS, true).await);
+        for t in ["rop", "ropc"] {
+            let statements = operator_statements(t);
+            let statements: Vec<&str> = statements.iter().map(String::as_str).collect();
+            strata.extend(answered(&strata_client, &statements, true).await);
+            postgres.extend(answered(&oracle, &statements, true).await);
+        }
         strata.extend(binary(&strata_client).await?);
         postgres.extend(binary(&oracle).await?);
         strata.extend(multi_wire(&strata_client).await?);
@@ -311,7 +385,8 @@ pub(crate) async fn checks(ctx: &Ctx, report: &mut Report) -> Result<()> {
         .await;
     exec(
         &ctx.agg,
-        "DROP TABLE rng; DROP TABLE rngc; DROP TABLE rngd; DROP TABLE mr; DROP TABLE mrc",
+        "DROP TABLE rng; DROP TABLE rngc; DROP TABLE rngd; DROP TABLE mr; DROP TABLE mrc; \
+         DROP TABLE rop; DROP TABLE ropc",
     )
     .await?;
     Ok(())
@@ -577,6 +652,11 @@ async fn binary(client: &Client) -> Result<Vec<String>> {
             RawRange(vec![6, 0, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0, 4, 0, 0, 0, 1]),
         ),
         ("SELECT $1::int4range", RawRange(vec![1, 0])),
+        // A bound of five bytes, of which int4recv reads four.
+        (
+            "SELECT $1::int4range",
+            RawRange(vec![2, 0, 0, 0, 5, 0, 0, 0, 1, 9, 0, 0, 0, 4, 0, 0, 0, 6]),
+        ),
     ] {
         seen.push(match client.query_one(sql, &[&raw]).await {
             Ok(row) => format!("{:?}", row.try_get::<_, RawRange>(0)?),

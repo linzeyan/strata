@@ -36,6 +36,12 @@ const READS: &[(&str, bool)] = &[
          avg(i * 2), sum(s + 1) FROM {t}",
         true,
     ),
+    // A cast of an integer to a float: summed as the float, not as the integer DataFusion's sum
+    // would cast it to.
+    (
+        "SELECT sum(i::float8), sum(s::float8), sum(i::float4), pg_typeof(sum(i::float8)) FROM {t}",
+        true,
+    ),
     // A cast to an integer rounds halves to even (rint) on the leaves too.
     (
         "SELECT sum(f8::int8), sum(f4::int4), sum(round(f8)), max(round(f4)) FROM {t}",
@@ -131,6 +137,11 @@ const READS: &[(&str, bool)] = &[
     (
         "SELECT stddev(DISTINCT g), variance(DISTINCT f8), var_pop(DISTINCT n), \
          stddev_pop(DISTINCT s) FROM {t}",
+        false,
+    ),
+    // One DISTINCT argument beside count and sum: not grouped by it on the leaves either.
+    (
+        "SELECT stddev(DISTINCT f8), var_pop(DISTINCT f8), count(*), sum(i) FROM {t}",
         false,
     ),
     // A moving frame: computed again from its rows, in order.

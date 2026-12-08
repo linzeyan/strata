@@ -753,9 +753,25 @@ pub fn query_columns(create: &mut CreateTable, schema: &Schema, typmods: &[i32])
                 format!("column \"{}\" specified more than once", column_name(&name))
             )
         );
-        let ty = PgType::of_field(field).ok_or_else(|| {
-            PgType::unsupported(&column_name(&name), &field.data_type().to_string())
-        })?;
+        // An oid alias type's value, its oid or (relations.rs reg_names) its name: a column of
+        // the type, as Postgres's CTAS makes.
+        // Their arrays' names, which a column would keep as text: refused, as a declared one is.
+        use datafusion::arrow::datatypes::DataType as Arrow;
+        if let Arrow::List(_) = field.data_type()
+            && let Some(reg) =
+                crate::pgcatalog::reg_of(&field.as_ref().clone().with_data_type(Arrow::Utf8))
+        {
+            bail!(PgType::unsupported(
+                &column_name(&name),
+                &format!("{}[]", reg.name())
+            ));
+        }
+        let ty = match crate::pgcatalog::reg_of(field) {
+            Some(reg) => PgType::Reg(reg),
+            None => PgType::of_field(field).ok_or_else(|| {
+                PgType::unsupported(&column_name(&name), &field.data_type().to_string())
+            })?,
+        };
         let mut options = Vec::new();
         if shard_key.contains(&column_name(&name)) {
             options.push(ColumnOptionDef {
@@ -904,6 +920,11 @@ fn sql_type(ty: PgType) -> DataType {
             vec![],
         ),
         PgType::Oid => DataType::Custom(ObjectName::from(vec![Ident::new("oid")]), vec![]),
+        // The leaves' domain over oid (cluster.rs LEAF_SCHEMA).
+        PgType::Reg(reg) => DataType::Custom(
+            ObjectName::from(vec![Ident::new("strata"), Ident::new(reg.name())]),
+            vec![],
+        ),
         PgType::Money => DataType::Custom(ObjectName::from(vec![Ident::new("money")]), vec![]),
         PgType::Macaddr => DataType::Custom(ObjectName::from(vec![Ident::new("macaddr")]), vec![]),
         PgType::Macaddr8 => {
@@ -972,6 +993,10 @@ pub(crate) fn collate(column: &mut ColumnDef) -> Result<()> {
 /// leaves know in every partition schema.
 pub(crate) fn leaf_type(data_type: &mut DataType) -> Result<()> {
     match data_type {
+        DataType::Regclass => *data_type = sql_type(PgType::Reg(crate::types::Reg::Class)),
+        DataType::Custom(name, _) if let Some(reg) = reg_type(name) => {
+            *data_type = sql_type(PgType::Reg(reg));
+        }
         DataType::Custom(name, modifiers) => {
             if let Some(oid) = crate::domains::named(name, modifiers)? {
                 crate::domains::check_usage(oid)?;
@@ -1020,6 +1045,18 @@ pub(crate) fn leaf_type(data_type: &mut DataType) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+/// The oid alias type `name` names, unqualified or in pg_catalog.
+fn reg_type(name: &ObjectName) -> Option<crate::types::Reg> {
+    let parts: Vec<String> = (name.0.iter())
+        .map(|p| Some(column_name(p.as_ident()?)))
+        .collect::<Option<_>>()?;
+    match parts.as_slice() {
+        [name] => crate::types::Reg::of(name),
+        [schema, name] if schema == "pg_catalog" => crate::types::Reg::of(name),
+        _ => None,
+    }
 }
 
 /// The type `data_type` names: a user's type or an array of one as udt.rs plans it, another as
@@ -1711,7 +1748,7 @@ async fn alter_in(
                 view.name
             ));
             lines.extend(depend_lines(
-                &views,
+                views,
                 &format!("view {}", view.name),
                 &view.name,
             ));
@@ -1730,7 +1767,7 @@ async fn alter_in(
         );
         let mut gone: Vec<String> = Vec::new();
         for view in &readers {
-            for name in std::iter::once(view.name.clone()).chain(dependents(&views, &view.name)) {
+            for name in std::iter::once(view.name.clone()).chain(dependents(views, &view.name)) {
                 if !gone.contains(&name) {
                     gone.push(name);
                 }
@@ -1739,8 +1776,8 @@ async fn alter_in(
         let described: Vec<String> = gone.iter().map(|v| format!("view {v}")).collect();
         gone_notice(&described);
         for view in readers {
-            for gone in std::iter::once(view.name.clone()).chain(dependents(&views, &view.name)) {
-                remove_view(&txs, &groups, &gone).await?;
+            for gone in std::iter::once(view.name.clone()).chain(dependents(views, &view.name)) {
+                remove_view(txs, groups, &gone).await?;
                 txs.change(Change::Remove(gone));
             }
         }
@@ -1969,7 +2006,7 @@ async fn alter_in(
     )
     .await?;
     def.created = old.created;
-    check_foreign_keys(txs.leaf(first_leaf), first, &def, &tables).await?;
+    check_foreign_keys(txs.leaf(first_leaf), first, &def, tables).await?;
     for c in &mut def.columns {
         let before = old.columns.iter().find(|o| o.attnum == c.attnum);
         c.missing = match before {
@@ -3919,6 +3956,7 @@ async fn default_value(ctx: &SessionContext, ty: PgType, sql: &str) -> Result<Sc
         PgType::Money
         | PgType::Timetz
         | PgType::Oid
+        | PgType::Reg(_)
         | PgType::Char
         | PgType::Inet
         | PgType::Cidr

@@ -40,6 +40,7 @@ const ANSWERED: &[&str] = &[
     "SELECT interval('1 day')",
     "SELECT \"regclass\"('pg_class'), \"regtype\"('int4'), pg_catalog.\"regclass\"('pg_class')",
     "SELECT \"Regclass\"('pg_class')",
+    "SELECT pg_catalog.\"Regclass\"('pg_class')",
     "SELECT int4(x => '1')",
     "SELECT upper(1, x => 'a')",
     "SELECT int4(\"X\" => 1)",
@@ -55,6 +56,8 @@ const ANSWERED: &[&str] = &[
      quote_literal('1.2.3.4'::inet), quote_literal(ARRAY[1, 2]), quote_literal('{\"a\":1}'::jsonb)",
     "SELECT quote_literal('a'), quote_literal('it''s'), quote_literal(E'a\\\\b'), \
      quote_literal(NULL::int), quote_nullable(NULL::int), quote_nullable(1), quote_nullable('a')",
+    "SELECT quote_nullable(NULL::int) IS NULL, quote_nullable(NULL::text) IS NULL, \
+     quote_nullable('1.2.3.4'::inet), quote_nullable('10/8'::cidr)",
     "SELECT quote_ident('A'), quote_ident('a b'), quote_ident('select'), quote_ident('ab'), \
      quote_literal(m), quote_literal(y) FROM bt ORDER BY k",
     "SELECT now() = 'pg_class'::regclass",
@@ -112,6 +115,10 @@ const BOUND: &[Bound] = &[
     (
         "SELECT '1.2.3.4'::inet = $1",
         &[Raw(&[9, 32, 0, 4, 1, 2, 3, 4])],
+    ),
+    (
+        "SELECT '1.2.3.4'::inet = $1",
+        &[Raw(&[2, 32, 0, 4, 1, 2, 3, 4, 5])],
     ),
     ("SELECT $1::int", &[Raw(&[0])]),
     ("SELECT $1::int", &[Raw(&[0, 0, 0, 0, 1])]),

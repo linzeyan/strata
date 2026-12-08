@@ -109,6 +109,18 @@ BEGIN
     END IF;
 END
 $$;
+-- The columns of oid alias types (types.rs PgType::Reg): oids of strata's catalog, which the leaf's
+-- own regclass would print and read as its relations' names. Domains so that a column's type names
+-- its alias type when read back (ddl.rs read_definition).
+DO $$ DECLARE kind text; BEGIN
+    FOREACH kind IN ARRAY ARRAY['regclass', 'regtype', 'regproc', 'regnamespace', 'regrole',
+                                'regconfig', 'regdictionary'] LOOP
+        IF NOT EXISTS (SELECT FROM pg_type
+                       WHERE typname = kind AND typnamespace = 'strata'::regnamespace) THEN
+            EXECUTE format('CREATE DOMAIN strata.%I AS oid', kind);
+        END IF;
+    END LOOP;
+END $$;
 -- float8_accum's state of the rows (count, sum, sum of squared differences from the mean): a
 -- partition's part of a stddev or variance of floats, which the aggregator merges as
 -- float8_combine does (pushdown.rs, variance.rs).

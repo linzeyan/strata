@@ -642,12 +642,14 @@ async fn route(
     }
     // An enum column holds keys on the leaves, which report it as text (printtup sends a
     // domain's base type): only the aggregator reads labels for them and writes keys (enums.rs).
-    // A composite's the leaves name by their type's name and oid, not the user's.
+    // A composite's the leaves name by their type's name and oid, not the user's. An oid alias
+    // type's they hold as an oid, whose name strata's catalog has (types.rs PgType::Reg).
     if def.columns.iter().any(|c| {
         matches!(
             c.ty,
             PgType::Enum { .. }
                 | PgType::Composite { .. }
+                | PgType::Reg(_)
                 | PgType::Array(crate::types::Element::Enum { .. }, _)
         )
     }) {

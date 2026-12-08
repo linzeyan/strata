@@ -8,6 +8,9 @@
  * the call into the library started, and also refuses within a margin of the thread's own end,
  * so that a thread with a smaller stack is refused rather than overflowed.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "postgres.h"
 #include "mb/pg_wchar.h"
 #include "regex/regex.h"

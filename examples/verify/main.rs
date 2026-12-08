@@ -51,6 +51,7 @@ mod privileges;
 mod ranges;
 mod real_arrays;
 mod rebalance;
+mod reg_columns;
 mod resolver;
 mod roles;
 mod scale;

@@ -20,8 +20,9 @@ use crate::common::*;
 use crate::roles::{answer, connect_noticed};
 
 const CLEANUP: &[&str] = &[
-    "DROP TABLE IF EXISTS vd_r, vd_c, vd_d, vd_m, vd_k, vd_w, vd_cc, vd_ar, vd_t1, vd_t2, vd_t3",
-    "DROP DOMAIN IF EXISTS vd_cs, vd_ap2, vd_ap, vd_ren, vd_pos2, vd_pos, vd_vc, vd_num, vd_arr, vd_tc, vd_dv, vd_dvv, vd_dm, \
+    "DROP TABLE IF EXISTS vd_r, vd_c, vd_d, vd_m, vd_k, vd_w, vd_cc, vd_cg, vd_ar, vd_t1, vd_t2, vd_t3",
+    "DROP DOMAIN IF EXISTS vd_pos3, vd_nn2, vd_nn, vd_ba, vd_q, vd_q2, vd_long_name_long_name_long_name_long_name_long_name_long_nam, vd_cf2, vd_cf",
+    "DROP DOMAIN IF EXISTS vd_cs, vd_ap2, vd_ap, vd_ren, vd_pos2, vd_pos, vd_vc, vd_num, vd_arr, vd_tc, vd_dv, vd_dvv, vd_dm2, vd_dm, \
      vd_e1, \"vd_E2\", vd_cd2, vd_cd, vd_ci2, vd_ci",
     "DROP TYPE IF EXISTS vd_mood, vd_ce",
 ];
@@ -55,6 +56,21 @@ const SCRIPT: &[&str] = &[
     "SELECT 'x'::vd_pos",
     "SELECT ''::vd_tc",
     "SELECT CASE WHEN false THEN 0::vd_pos END",
+    // A domain over another checks the base's constraints first, then its own; CHECKs by name.
+    "CREATE DOMAIN vd_pos3 AS vd_pos CONSTRAINT big CHECK (VALUE > 5)",
+    "SELECT (-1)::vd_pos3",
+    "CREATE DOMAIN vd_nn AS int NOT NULL CHECK (VALUE > 0)",
+    "CREATE DOMAIN vd_nn2 AS vd_nn CONSTRAINT a CHECK (VALUE IS NOT NULL)",
+    "SELECT NULL::vd_nn2",
+    "CREATE DOMAIN vd_ba AS int CONSTRAINT b CHECK (VALUE > 0) CONSTRAINT a CHECK (VALUE > 1)",
+    "SELECT 0::vd_ba",
+    // ChooseConstraintName: apart from every constraint name of the schema, cut to 63 bytes.
+    "CREATE DOMAIN vd_q AS int CONSTRAINT vd_q2_check CHECK (VALUE > 0)",
+    "CREATE DOMAIN vd_q2 AS int CHECK (VALUE > 0)",
+    "CREATE DOMAIN vd_long_name_long_name_long_name_long_name_long_name_long_nam AS int CHECK (VALUE > 0) NOT NULL",
+    "SELECT t.typname, c.conname FROM pg_constraint c JOIN pg_type t ON t.oid = c.contypid \
+     WHERE t.typname IN ('vd_q2', 'vd_long_name_long_name_long_name_long_name_long_name_long_nam') ORDER BY 1, 2",
+    "DROP DOMAIN vd_pos3, vd_nn2, vd_nn, vd_ba, vd_q, vd_q2, vd_long_name_long_name_long_name_long_name_long_name_long_nam",
     // Columns.
     "CREATE TABLE vd_r (k int PRIMARY KEY, a vd_pos, b vd_pos2, c vd_vc, d vd_num, e vd_tc)",
     "INSERT INTO vd_r VALUES (1, 1, 2, 'x', 1, 'q')",
@@ -115,6 +131,10 @@ const SCRIPT: &[&str] = &[
     "INSERT INTO vd_m VALUES (4, 'nope')",
     "SELECT k, m, pg_typeof(m) FROM vd_m ORDER BY m",
     "SELECT 'ok'::vd_dm, pg_typeof('ok'::vd_dm)",
+    // A domain over it inherits its DEFAULT, of the enum.
+    "CREATE DOMAIN vd_dm2 AS vd_dm",
+    "SELECT typname, typdefault FROM pg_type WHERE typname = 'vd_dm2'",
+    "DROP DOMAIN vd_dm2",
     // The catalogs' rows of the domains, their constraints and the columns of them.
     "SELECT typname, typtype, typbasetype::regtype, typtypmod, typnotnull, typdefault, typndims, \
      typcollation, typlen, typbyval, typalign, typstorage, typcategory, typrelid, typelem, \
@@ -167,6 +187,8 @@ const SCRIPT: &[&str] = &[
     "DELETE FROM vd_ar WHERE k = 3",
     "ALTER DOMAIN vd_ap SET NOT NULL",
     "ALTER DOMAIN vd_ap SET NOT NULL",
+    "SELECT constraint_name FROM information_schema.domain_constraints \
+     WHERE domain_name = 'vd_ap' ORDER BY 1",
     "ALTER DOMAIN vd_ap VALIDATE CONSTRAINT vd_ap_not_null",
     "INSERT INTO vd_ar VALUES (5, NULL, 1)",
     "SELECT NULL::vd_ap2",
@@ -183,6 +205,7 @@ const SCRIPT: &[&str] = &[
     "INSERT INTO vd_ar (k) VALUES (7)",
     "ALTER DOMAIN vd_ap DROP DEFAULT",
     "INSERT INTO vd_ar (k) VALUES (8)",
+    "INSERT INTO vd_ar (k) SELECT 11",
     "SELECT * FROM vd_ar ORDER BY k",
     "ALTER DOMAIN vd_ap RENAME CONSTRAINT pos TO positive",
     "ALTER DOMAIN vd_ap RENAME CONSTRAINT nope TO x",
@@ -234,7 +257,15 @@ const SCRIPT: &[&str] = &[
     "INSERT INTO vd_cc VALUES (33, 100)",
     "SELECT count(*), sum(a), max(a) FROM vd_cc",
     "SELECT a FROM vd_cc WHERE k = 32",
-    "DROP TABLE vd_ar, vd_cc",
+    // A segment's row of a domain over the one altered.
+    "CREATE DOMAIN vd_cf AS int",
+    "CREATE DOMAIN vd_cf2 AS vd_cf",
+    "CREATE TABLE vd_cg (k int, a vd_cf, b vd_cf2, PRIMARY KEY (k)){columnstore}",
+    "INSERT INTO vd_cg VALUES (1, 1, 50)",
+    "-- flushed vd_cg",
+    "ALTER DOMAIN vd_cf ADD CHECK (VALUE < 10)",
+    "DROP TABLE vd_ar, vd_cc, vd_cg",
+    "DROP DOMAIN vd_cf2, vd_cf",
     "DROP DOMAIN vd_cs, vd_ap2, vd_ren",
     // What depends on a domain.
     "DROP DOMAIN vd_pos",
@@ -287,6 +318,7 @@ const SCRIPT: &[&str] = &[
     "SELECT 1::vd_e1",
     "CREATE DOMAIN \"vd_E2\" AS int CHECK (VALUE > 0)",
     "SELECT 0::\"vd_E2\"",
+    "ALTER DOMAIN \"vd_E2\" ADD CONSTRAINT \"vd_E2_check\" CHECK (VALUE > 1)",
     "CREATE DOMAIN vd_e1 AS int",
     "CREATE TABLE vd_e1 (a int)",
     "DROP DOMAIN vd_e1, \"vd_E2\"",

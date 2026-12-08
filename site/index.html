@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>strata — a distributed database that speaks Postgres 17</title>
+<meta name="description" content="strata splits your tables across Postgres 17 nodes by a shard key and keeps older rows as Parquet in S3-compatible storage. Connect with psql or any Postgres driver.">
+<link rel="icon" href="strata.svg" type="image/svg+xml">
+<link rel="alternate" hreflang="zh-TW" href="zh-tw/">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,500..700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="./"><img src="strata.svg" alt="" width="32" height="32">strata</a>
+    <nav aria-label="Site">
+      <a href="#run">Run it</a>
+      <a class="hide-sm" href="#layers">What you get</a>
+      <a class="hide-sm" href="#limits">Limits</a>
+      <a href="https://github.com/linzeyan/strata">GitHub</a>
+      <a class="lang" href="zh-tw/" hreflang="zh-TW" lang="zh-TW">中文</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <div class="hero">
+      <div>
+        <p class="eyebrow">v0.1.0 · Linux amd64 and arm64 · Docker image</p>
+        <h1>Postgres on top. Partitions underneath.</h1>
+        <p class="lede">strata is a distributed SQL database that speaks the Postgres 17 protocol. Each table is split by a shard key across Postgres 17 nodes; columnstore tables move their rows into Parquet segments in an S3-compatible bucket.</p>
+        <div class="install">
+          <code id="pull">docker pull ghcr.io/linzeyan/strata:0.1.0</code>
+          <button class="copy" type="button" data-copy="pull">Copy</button>
+        </div>
+        <p class="hero-links">
+          <a href="#run">Run a cluster locally</a>
+          <a href="https://github.com/linzeyan/strata/releases/tag/v0.1.0">Download v0.1.0</a>
+        </p>
+      </div>
+
+      <div>
+        <ol class="column" aria-label="How strata is layered">
+          <li class="layer l-agg" style="--i:0">
+            <span class="depth">:5433</span>
+            <div class="bed"><span class="name">aggregator<small>Speaks the Postgres wire protocol, plans each statement and sends the work to the leaves.</small></span><span class="shift" aria-hidden="true"></span></div>
+          </li>
+          <li class="layer l-leaf" style="--i:1">
+            <span class="depth">leaves</span>
+            <div class="bed"><span class="name">Postgres 17 leaves<small>Every table's partitions as ordinary heap tables. New rows always land here.</small></span><span class="shift" aria-hidden="true"></span></div>
+          </li>
+          <li class="layer l-seg" style="--i:2">
+            <span class="depth">s3://</span>
+            <div class="bed"><span class="name">segments<small>Columnstore rows flushed to Parquet, read by a worker beside each leaf.</small></span><span class="shift" aria-hidden="true"></span></div>
+          </li>
+          <li class="layer l-meta" style="--i:3">
+            <span class="depth">meta</span>
+            <div class="bed"><span class="name">meta<small>A Postgres 17 node with the catalog and the partition map.</small></span><span class="shift" aria-hidden="true"></span></div>
+          </li>
+        </ol>
+        <p class="fault-note"><b>The offset is a partition on the move.</b> <code>REBALANCE PARTITIONS</code> copies it to another leaf while writes go on, and stops them only for the switch.</p>
+      </div>
+    </div>
+
+    <figure class="session">
+      <figcaption><span>psql -h 127.0.0.1 -p 5433 -U postgres</span><span>strata 0.1.0</span></figcaption>
+<pre><code><span class="p">postgres=&gt;</span> <span class="k">CREATE TABLE</span> events (id bigint PRIMARY KEY, kind text) <span class="k">WITH</span> (shard_key = 'id');
+<span class="o">CREATE TABLE</span>
+<span class="p">postgres=&gt;</span> <span class="k">INSERT INTO</span> events <span class="k">SELECT</span> g, (ARRAY['view','click','buy'])[g % 3 + 1]
+<span class="p">postgres-&gt;</span>   <span class="k">FROM</span> generate_series(1, 1000) g;
+<span class="o">INSERT 0 1000</span>
+<span class="p">postgres=&gt;</span> <span class="k">SELECT</span> kind, count(*) <span class="k">FROM</span> events <span class="k">GROUP BY</span> kind <span class="k">ORDER BY</span> kind;
+<span class="o"> kind  | count
+-------+-------
+ buy   |   333
+ click |   334
+ view  |   333
+(3 rows)</span>
+<span class="p">postgres=&gt;</span> <span class="k">CREATE TABLE</span> history (id bigint NOT NULL, kind text)
+<span class="p">postgres-&gt;</span>   <span class="k">WITH</span> (shard_key = 'id', storage = 'columnstore');
+<span class="o">CREATE TABLE</span></code></pre>
+    </figure>
+
+    <section id="layers" aria-labelledby="layers-h">
+      <h2 id="layers-h">What you get</h2>
+      <ul class="facts">
+        <li style="--c:var(--teal)"><h3>Postgres clients just connect</h3><p>psql, drivers and ORMs talk to strata over the Postgres wire protocol. Types, text output, error codes and messages follow Postgres 17.</p></li>
+        <li style="--c:var(--ochre)"><h3>Rowstore and columnstore</h3><p>Pick per table with <code>storage = 'columnstore'</code>. Writes go to the heap first; a flusher moves them into Parquet segments.</p></li>
+        <li style="--c:var(--teal)"><h3>Grow by adding leaves</h3><p><code>ADD LEAF</code>, <code>REBALANCE PARTITIONS</code>, <code>SPLIT PARTITIONS</code> and <code>REMOVE LEAF</code> run as SQL. Transactions across leaves commit with two-phase commit.</p></li>
+        <li style="--c:var(--rust)"><h3>Backups you can restore</h3><p><code>BACKUP</code> and <code>RESTORE</code>, point-in-time recovery to a milestone, and synchronous standbys for the leaves and meta.</p></li>
+        <li style="--c:var(--ochre)"><h3>Vectors and search</h3><p>pgvector's <code>vector</code> with top-k pushdown and ivfflat indexes, <code>tsvector</code> full-text search, <code>jsonb</code>.</p></li>
+      </ul>
+    </section>
+
+    <section id="run" aria-labelledby="run-h">
+      <h2 id="run-h">Run it locally</h2>
+      <ol class="steps">
+        <li>
+          <p>Start meta, two leaves and RustFS (an S3-compatible store) from the repository's compose file.</p>
+<pre class="cmd"><code>git clone https://github.com/linzeyan/strata.git &amp;&amp; cd strata
+docker compose -p strata up -d --wait meta leaf1 leaf2 rustfs</code></pre>
+        </li>
+        <li>
+          <p>Create the bucket for segments. strata does not start without it.</p>
+<pre class="cmd"><code>curl -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" \
+  --user strata-access:strata-secret http://127.0.0.1:5490/strata</code></pre>
+        </li>
+        <li>
+          <p>Start the aggregator on the same network.</p>
+<pre class="cmd"><code>docker run -d --name strata --network strata_default -p 127.0.0.1:5433:5433 \
+  -e STRATA_META="host=meta user=postgres" \
+  -e STRATA_LEAVES="host=leaf1 user=postgres,host=leaf2 user=postgres" \
+  -e STRATA_S3_ENDPOINT=http://rustfs:9000 -e STRATA_S3_BUCKET=strata \
+  -e STRATA_S3_ACCESS_KEY=strata-access -e STRATA_S3_SECRET_KEY=strata-secret \
+  ghcr.io/linzeyan/strata:0.1.0</code></pre>
+        </li>
+        <li>
+          <p>Connect with any Postgres client.</p>
+<pre class="cmd"><code>psql -h 127.0.0.1 -p 5433 -U postgres</code></pre>
+        </li>
+      </ol>
+      <p class="note">The compose file binds every port to 127.0.0.1 and uses trust authentication: it is for trying strata, not for production. The release also has a binary for each architecture (<code>strata-0.1.0-linux-amd64.tar.gz</code>, <code>…-arm64.tar.gz</code>) that reads the same <code>STRATA_*</code> variables; <code>strata worker</code> runs the segment reader beside a leaf.</p>
+    </section>
+
+    <section id="limits" aria-labelledby="limits-h">
+      <h2 id="limits-h">Limits</h2>
+      <ul class="limits">
+        <li>Transactions are <code>REPEATABLE READ</code>. <code>READ COMMITTED</code> is refused, so a connection pool that sets it on connect must drop that setting.</li>
+        <li>Settings strata does not implement, such as <code>search_path</code>, are fixed. Setting another value returns <code>0A000</code> and names the values strata accepts.</li>
+        <li>The leaves need <code>max_prepared_transactions</code> above 0 and <code>wal_level = logical</code>, for two-phase commit and for moving partitions.</li>
+        <li>A columnstore table's shard key must be <code>NOT NULL</code>.</li>
+        <li>Prebuilt for Linux on amd64 and arm64 only.</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <a href="https://github.com/linzeyan/strata">github.com/linzeyan/strata</a> · <a href="https://github.com/linzeyan/strata/releases">Releases</a> · <a href="zh-tw/" hreflang="zh-TW" lang="zh-TW">正體中文</a>
+  </footer>
+</div>
+<script>
+document.querySelectorAll(".copy").forEach(function (b) {
+  b.addEventListener("click", function () {
+    var text = document.getElementById(b.dataset.copy).textContent;
+    navigator.clipboard.writeText(text).then(function () {
+      b.dataset.done = "";
+      b.textContent = b.dataset.doneLabel || "Copied";
+      setTimeout(function () { delete b.dataset.done; b.textContent = b.dataset.label || "Copy"; }, 1600);
+    });
+  });
+});
+</script>
+</body>
+</html>

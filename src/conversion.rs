@@ -485,7 +485,7 @@ impl Client {
 
     /// The client's `bytes` as UTF-8, as pg_client_to_server converts them: refused at the first
     /// bytes not a character of the encoding (22021) or of none of Unicode (22P05).
-    pub fn to_server<'a>(&self, bytes: &'a [u8]) -> Result<std::borrow::Cow<'a, str>, Refusal> {
+    pub fn to_server<'a>(self, bytes: &'a [u8]) -> Result<std::borrow::Cow<'a, str>, Refusal> {
         let conversion = match self {
             Self::Other(conversion) if !bytes.is_ascii() => conversion,
             _ => {
@@ -513,7 +513,7 @@ impl Client {
 
     /// `text` in the client's encoding, as pg_server_to_client converts it: refused at a
     /// character the encoding has none of (22P05).
-    pub fn to_client<'a>(&self, text: &'a str) -> Result<std::borrow::Cow<'a, [u8]>, Refusal> {
+    pub fn to_client<'a>(self, text: &'a str) -> Result<std::borrow::Cow<'a, [u8]>, Refusal> {
         match self {
             Self::Other(conversion) if !text.is_ascii() => {
                 let mut out = BytesMut::with_capacity(text.len());
@@ -530,14 +530,14 @@ impl pgwire::messages::encoding::ClientEncoding for Client {
         &self,
         bytes: &'a [u8],
     ) -> Result<std::borrow::Cow<'a, str>, pgwire::messages::encoding::EncodingError> {
-        Client::to_server(self, bytes).map_err(encoding_error)
+        Client::to_server(*self, bytes).map_err(encoding_error)
     }
 
     fn to_client<'a>(
         &self,
         text: &'a str,
     ) -> Result<std::borrow::Cow<'a, [u8]>, pgwire::messages::encoding::EncodingError> {
-        Client::to_client(self, text).map_err(encoding_error)
+        Client::to_client(*self, text).map_err(encoding_error)
     }
 }
 

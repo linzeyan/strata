@@ -268,6 +268,31 @@ pub(crate) async fn checks(ctx: &Ctx, report: &mut Report) -> Result<()> {
             for client in [&strata, &oracle] {
                 exec(client, "DROP TABLE rk").await?;
             }
+            alikeness?;
+            // A composite's real[] attribute in Postgres's binary record: its type oid real[]'s.
+            for client in [&strata, &oracle] {
+                exec(
+                    client,
+                    "CREATE TYPE rt AS (x real[], y int); CREATE TABLE rtt (k int, r rt)",
+                )
+                .await?;
+            }
+            exec(
+                &oracle,
+                "INSERT INTO rtt VALUES (1, ROW('{1.5,2.5}', 7)), (2, ROW(NULL, 8))",
+            )
+            .await?;
+            let record = copy_out(&oracle, "COPY rtt TO STDOUT (FORMAT binary)").await?;
+            let copied = copy_in(&strata, "COPY rtt FROM STDIN (FORMAT binary)", &record).await;
+            let back = ["SELECT k, r, (r).x, pg_typeof((r).x) FROM rtt ORDER BY k"];
+            let alikeness = alike(
+                &answers(&strata, &back).await,
+                &answers(&oracle, &back).await,
+            );
+            for client in [&strata, &oracle] {
+                exec(client, "DROP TABLE rtt; DROP TYPE rt").await?;
+            }
+            copied?;
             alikeness
         }
         .await;
@@ -324,7 +349,8 @@ pub(crate) async fn checks(ctx: &Ctx, report: &mut Report) -> Result<()> {
         binary,
     );
     report.check(
-        "COPY writes real[] columns as Postgres does, in text and binary, and reads them back",
+        "COPY writes real[] columns as Postgres does, in text and binary, and reads them back, \
+         a composite's real[] attribute in binary too",
         copies,
     );
     report.check(

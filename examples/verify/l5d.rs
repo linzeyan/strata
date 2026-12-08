@@ -61,14 +61,19 @@ pub async fn checks(log: &str) -> Result<()> {
     //    eagerly, the rows and their Arrow copy would need more than twice the text's size.
     //    The bound is the text's size, not half of it: mimalloc (main.rs) keeps freed memory in
     //    each worker thread's heap, up to 131 MiB here with 18 threads and 62 MiB with 4, however
-    //    large the table.
+    //    large the table. The FILTER keeps the aggregate off the leaves (pushdown::partial_items,
+    //    D261), so every row and its text reach the aggregator.
     let pid: u32 =
         parse(&std::env::var("STRATA_AGGREGATOR_PID").context("STRATA_AGGREGATOR_PID")?)?;
     let text_mib = WIDE_ROWS * PAD / (1024 * 1024);
     let before = rss_kib(pid)?;
     let stop = Arc::new(AtomicBool::new(false));
     let sampler = sample_peak_rss(pid, stop.clone());
-    let totals = first_row(&agg, "SELECT count(*), sum(length(pad)) FROM wide").await;
+    let totals = first_row(
+        &agg,
+        "SELECT count(*), sum(length(pad)) FILTER (WHERE id > 0) FROM wide",
+    )
+    .await;
     stop.store(true, Ordering::Relaxed);
     let peak = sampler.await??;
     let totals = totals?;
@@ -87,9 +92,13 @@ pub async fn checks(log: &str) -> Result<()> {
 
     // 1b. A statement that reads several partitions reads the small ones in a transaction they
     //     share on each leaf, saving a transaction per partition (D42). The full scan above, with
-    //     no condition, streamed in a transaction per partition without trying (2b checks a large
-    //     read that tries).
+    //     no condition and no partial aggregate, streamed every row in a transaction per partition
+    //     without trying (2b checks a large read that tries).
     let full = last_log_line(log, "scan", "wide")?;
+    ensure!(
+        full.contains(" partial=false ") && log_number(&full, "hot_rows")? == WIDE_ROWS as usize,
+        "the full scan did not stream every row: {full}"
+    );
     ensure!(
         log_number(&full, "shared")? == 0 && log_number(&full, "discarded")? == 0,
         "the full scan tried the shared transactions: {full}"

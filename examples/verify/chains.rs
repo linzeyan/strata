@@ -66,7 +66,8 @@ pub(crate) async fn checks(ctx: &Ctx, report: &mut Report) -> Result<()> {
     );
 
     let result = async {
-        let kinds: [(&str, &dyn Fn(usize, usize) -> String); 5] = [
+        type Kind<'a> = (&'a str, &'a dyn Fn(usize, usize) -> String);
+        let kinds: [Kind<'_>; 5] = [
             ("int +", &|n, k| {
                 format!("SELECT {k}{}", " + 1".repeat(n - 1))
             }),

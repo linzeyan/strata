@@ -137,6 +137,8 @@ const ASSIGNMENTS: &[&str] = &[
     "UPDATE {t} SET p[2] = 1",
     "UPDATE {t} SET p[NULL] = 1",
     "UPDATE {t} SET p[0] = NULL WHERE k = 1",
+    "UPDATE {t} SET b[0] = NULL, s[1] = NULL WHERE k = 1",
+    "SELECT k, p, b, s, n FROM {t} ORDER BY k",
     "UPDATE {t} SET c[0] = 1",
     "UPDATE {t} SET p[1:1] = 1",
     "UPDATE {t} SET p[0] = 'x'",

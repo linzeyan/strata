@@ -802,7 +802,7 @@ impl ScalarUDFImpl for Assign {
         let mut picks: Vec<(usize, usize)> = Vec::new();
         let mut offsets = vec![0_i32];
         let mut shapes: Vec<Vec<usize>> = Vec::with_capacity(rows);
-        for row in 0..rows {
+        for (row, dim) in dims.iter().enumerate().take(rows) {
             if subscripts.iter().any(|s| s.is_null(row)) {
                 return Err(refused(
                     "22004",
@@ -812,7 +812,7 @@ impl ScalarUDFImpl for Assign {
             let at: Vec<i64> = subscripts.iter().map(|s| s.value(row)).collect();
             let start = flat.value_offsets()[row] as usize;
             let mut shape: Vec<usize> = match lists.is_valid(row) {
-                true => dims[row].iter().map(|&d| d as usize).collect(),
+                true => dim.iter().map(|&d| d as usize).collect(),
                 false => Vec::new(),
             };
             if shape.is_empty() {

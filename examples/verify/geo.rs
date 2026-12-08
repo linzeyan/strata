@@ -335,6 +335,9 @@ const COMPARISONS: &[&str] = &[
     "SELECT b IN (1, 2) FROM go",
     "SELECT y IN ('((0,0),(1,1),(2,0))') FROM go",
     "SELECT n NOT IN ('{1,1,1}') FROM go",
+    // Of a subquery: the geometric operator, not the texts' equality (box = is of areas).
+    "SELECT box '(1,1),(0,0)' IN (SELECT box '(2,2),(1,1)'), box '(1,1),(0,0)' NOT IN (SELECT box '(2,2),(1,1)'), circle '<(0,0),1>' = ANY (SELECT circle '<(5,5),1>'), point '(1,1)' ~= ALL (SELECT point '(1,1.00000000000001)')",
+    "SELECT k, b IN (SELECT box '(4,1),(0,0)'), c = ANY (SELECT c FROM go WHERE k = 1) FROM go ORDER BY k",
     "SELECT p BETWEEN '(0,0)' AND '(2,2)' FROM go",
     "SELECT n NOT BETWEEN '{1,1,1}' AND '{2,2,2}' FROM go",
     "SELECT b BETWEEN l AND '(3,3),(0,0)' FROM go",

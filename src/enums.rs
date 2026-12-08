@@ -290,7 +290,7 @@ pub fn of_field(field: &Field) -> Option<u32> {
 }
 
 /// The enum of a column of `field`, an enum or an enum[].
-fn of_column(field: &Field) -> Option<u32> {
+pub(crate) fn of_column(field: &Field) -> Option<u32> {
     match crate::pgtypes::typed_list(field) {
         Some(crate::types::Element::Enum { oid }) => Some(oid),
         _ => of_field(field),
@@ -326,6 +326,15 @@ pub fn input_call(oid: u32, text: Expr) -> DfResult<Expr> {
 /// strata_enum_out(value): its label; of an enum[], each element's (array_map's enum_out).
 pub fn output_call(value: Expr) -> Expr {
     Expr::ScalarFunction(ScalarFunction::new_udf(Arc::new(output_udf()), vec![value]))
+}
+
+/// Whether `expr` calls enum_in or enum_out, which run on the aggregator only.
+pub fn calls_io(expr: &Expr) -> bool {
+    use datafusion::common::tree_node::TreeNode;
+    expr.exists(|e| {
+        Ok(matches!(e, Expr::ScalarFunction(f) if [ENUM_IN, ENUM_OUT].contains(&f.name())))
+    })
+    .unwrap_or(false)
 }
 
 pub fn output_udf() -> ScalarUDF {

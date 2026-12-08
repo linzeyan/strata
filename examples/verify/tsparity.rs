@@ -319,6 +319,8 @@ async fn settings(report: &mut Report) {
     );
 }
 
+type KeyedBytes = (i32, Option<Vec<u8>>, Option<Vec<u8>>);
+
 const ARRAY_TABLE: &str = "k int PRIMARY KEY, v tsvector[], q tsquery[]";
 
 const ARRAY_ROWS: &str = "(1, '{\"b a:3\",c}', '{\"a & (b & c)\",\"x | y\"}'), \
@@ -372,7 +374,7 @@ async fn arrays(ctx: &Ctx, report: &mut Report) -> Result<()> {
         exec(&oracle, "SET search_path = tsparity_oracle3").await?;
         for t in ["ta_r", "ta_c"] {
             let sql = format!("SELECT k, v, q FROM {t} ORDER BY k");
-            let rows = |rows: Vec<tokio_postgres::Row>| -> Vec<(i32, Option<Vec<u8>>, Option<Vec<u8>>)> {
+            let rows = |rows: Vec<tokio_postgres::Row>| -> Vec<KeyedBytes> {
                 (rows.iter())
                     .map(|r| {
                         (
@@ -483,6 +485,13 @@ async fn rewrites(ctx: &Ctx, report: &mut Report) -> Result<()> {
         "SELECT ts_rewrite('a & b'::tsquery, 'SELECT ''a''::tsquery, NULL::tsquery')".to_owned(),
         "SELECT ts_rewrite('a & b'::tsquery, 'SELECT NULL::tsquery, ''x''::tsquery \
          UNION ALL SELECT ''b'', ''c''')"
+            .to_owned(),
+        // A skipped row before others, in an order UNION ALL does not promise.
+        "SELECT ts_rewrite('a & b'::tsquery, 'SELECT t, s FROM (VALUES (1, NULL::tsquery, \
+         ''x''::tsquery), (2, ''b'', ''c'')) v(n, t, s) ORDER BY n')"
+            .to_owned(),
+        "SELECT ts_rewrite('a & b'::tsquery, 'SELECT t, s FROM (VALUES (1, ''a''::tsquery, \
+         NULL::tsquery), (2, ''b'', ''c'')) v(n, t, s) ORDER BY n')"
             .to_owned(),
         "SELECT ts_rewrite('a & b'::tsquery, 'SELECT t, s FROM (VALUES (1, ''a''::tsquery, \
          ''b''::tsquery), (2, ''b'', ''c'')) v(n, t, s) ORDER BY n')"

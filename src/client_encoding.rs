@@ -93,13 +93,11 @@ fn binary_to_server(value: &[u8], ty: &Type, client: Client) -> Result<Vec<u8>, 
     })
 }
 
+type Convert<'a> = &'a dyn Fn(&[u8]) -> Result<Vec<u8>, Refusal>;
+
 /// `value` with the text in it converted by `convert`, as its type's send or receive function
 /// reads or writes it.
-fn convert_binary(
-    value: &[u8],
-    ty: &Type,
-    convert: &dyn Fn(&[u8]) -> Result<Vec<u8>, Refusal>,
-) -> Result<Vec<u8>, Refusal> {
+fn convert_binary(value: &[u8], ty: &Type, convert: Convert<'_>) -> Result<Vec<u8>, Refusal> {
     match ty.kind() {
         Kind::Enum(_) => return convert(value),
         Kind::Array(element) if value.len() >= 12 => {

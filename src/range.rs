@@ -485,6 +485,7 @@ pub fn make(sub: Base, mut lower: Bound, mut upper: Bound) -> Result<Range, Refu
     }
     if let (Some(l), Some(u)) = (&lower.value, &upper.value)
         && l.compare(u) != Ordering::Less
+        && !(lower.inclusive && upper.inclusive)
     {
         return Ok(Range::Empty);
     }
@@ -676,25 +677,26 @@ fn insufficient() -> Refusal {
     Refusal::new("08P01", "insufficient data left in message")
 }
 
-/// The subtype's receive function of `raw`.
+/// The subtype's receive function of `raw`, whose bytes past what it reads range_recv leaves
+/// unread.
 fn value_recv(sub: Base, raw: &[u8]) -> Result<Value, Refusal> {
     let exact = |n: usize| match raw.len().cmp(&n) {
         Ordering::Less => Err(insufficient()),
-        Ordering::Greater => Err(Refusal::new("22P03", "incorrect binary data format")),
-        Ordering::Equal => Ok(()),
+        Ordering::Greater => Ok(&raw[..n]),
+        Ordering::Equal => Ok(raw),
     };
     Ok(match sub {
         Base::Int4 => {
-            exact(4)?;
+            let raw = exact(4)?;
             Value::Int(i32::from_be_bytes(raw.try_into().expect("4 bytes")).into())
         }
         Base::Int8 => {
-            exact(8)?;
+            let raw = exact(8)?;
             Value::Int(i64::from_be_bytes(raw.try_into().expect("8 bytes")))
         }
         Base::Num => Value::Num(Num::from_binary(raw)?),
         Base::Date => {
-            exact(4)?;
+            let raw = exact(4)?;
             let days = i32::from_be_bytes(raw.try_into().expect("4 bytes"));
             Value::Date(match days {
                 i32::MAX | i32::MIN => days,
@@ -707,7 +709,7 @@ fn value_recv(sub: Base, raw: &[u8]) -> Result<Value, Refusal> {
             })
         }
         Base::Ts | Base::Tstz => {
-            exact(8)?;
+            let raw = exact(8)?;
             let micros = i64::from_be_bytes(raw.try_into().expect("8 bytes"));
             Value::Ts(match micros {
                 i64::MAX | i64::MIN => micros,
@@ -1801,10 +1803,14 @@ fn multi_constructed(
                     })
                     .collect::<datafusion::common::Result<_>>()?
             }
-            // A NULL range is a NULL multirange (the function is strict).
+            // A NULL range is a NULL multirange of the constructor of one range, which is strict;
+            // of several, a member of the VARIADIC array.
             _ => kepts_of(array, range)?
                 .into_iter()
-                .map(|k| k.map(|k| vec![Some(k)]))
+                .map(|k| match (k, arrays.len()) {
+                    (None, 1) => None,
+                    (k, _) => Some(vec![k]),
+                })
                 .collect(),
         });
     }

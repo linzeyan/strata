@@ -2017,10 +2017,12 @@ fn unknown_read(e: &Expr) -> DfResult<Option<Expr>> {
     ) else {
         return Ok(None);
     };
-    // A money's text is cash_in's, which pgtypes::Casts reads.
+    // A money's text is cash_in's, which pgtypes::Casts reads; an oid alias type's its input
+    // function's (relations.rs RegText).
     if metadata.as_ref().is_some_and(|m| !m.is_empty())
         || crate::pgtypes::is_money(field)
         || crate::pgtypes::is_timetz(field)
+        || crate::pgcatalog::reg_of(field).is_some()
     {
         return Ok(None);
     }
@@ -2793,8 +2795,18 @@ fn assignable(from: &Type, to: &Type) -> bool {
     let stamp = |t: &Type| matches!(*t, Type::DATE | Type::TIMESTAMP | Type::TIMESTAMPTZ);
     let clock = |t: &Type| matches!(*t, Type::TIME | Type::TIMETZ);
     let json = |t: &Type| matches!(*t, Type::JSON | Type::JSONB);
+    let reg = |t: &Type| crate::types::Reg::ALL.iter().any(|r| r.pg_type() == *t);
     match (category(from), category(to)) {
         _ if from == to => true,
+        // pg_cast's of the oid alias types: from the integers and oid, and text's and varchar's
+        // to regclass only (text_regclass); to oid, int4 and int8, and a string by its output.
+        _ if reg(to) => {
+            matches!(*from, Type::INT2 | Type::INT4 | Type::INT8 | Type::OID)
+                || (*to == Type::REGCLASS && matches!(*from, Type::TEXT | Type::VARCHAR))
+        }
+        _ if reg(from) => {
+            matches!(*to, Type::OID | Type::INT4 | Type::INT8) || category(to) == String
+        }
         // Its casts are all assignment casts (castable's).
         _ if *to == Type::MONEY => matches!(*from, Type::INT4 | Type::INT8 | Type::NUMERIC),
         _ if *from == Type::MONEY => *to == Type::NUMERIC || category(to) == String,
@@ -2859,8 +2871,12 @@ impl ScalarUDFImpl for AssignmentUdf {
             Some(ScalarValue::Utf8(Some(column))) => Some(column),
             _ => None,
         };
-        if let (Arg::Typed(from), Arg::Typed(to)) =
-            (field_arg(item, value), field_arg(column, None))
+        // An oid alias type's column or value, which strata holds as an oid's.
+        let arg = |field: &Field, value| match crate::pgcatalog::reg_of(field) {
+            Some(reg) => Arg::Typed(reg.pg_type()),
+            None => field_arg(field, value),
+        };
+        if let (Arg::Typed(from), Arg::Typed(to)) = (arg(item, value), arg(column, None))
             && !assignable(&from, &to)
         {
             let message = match subscripted {

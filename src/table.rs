@@ -69,6 +69,8 @@ use crate::txn::{Coordinator, Interrupt, StatementTx, TxBlock};
 use crate::types::{Cell, CellColumn, PgType, TableDef, rows_to_batch};
 use crate::worker::Remote;
 
+type PreparedRows = (Vec<ArrayRef>, Vec<CellColumn>, Vec<Vec<usize>>);
+
 /// How long a statement of its own writing on several leaves waits for a lock before it starts
 /// over in partition order (execute_per_partition).
 const UNORDERED_WAIT: Duration = Duration::from_millis(200);
@@ -267,7 +269,7 @@ impl DistributedTable {
         map: &PartitionMap,
         rows: &RecordBatch,
         set: &[usize],
-    ) -> anyhow::Result<(Vec<ArrayRef>, Vec<CellColumn>, Vec<Vec<usize>>)> {
+    ) -> anyhow::Result<PreparedRows> {
         let n = self.def.columns.len();
         anyhow::ensure!(
             rows.num_columns() == n + set.len(),
@@ -1033,6 +1035,10 @@ impl DistributedTable {
             Some(format!(
                 "{e} reads a {} column",
                 aggregator_only_type(&self.def, e)
+            ))
+        } else if let Some(e) = exprs().find(|e| crate::enums::calls_io(e)) {
+            Some(format!(
+                "{e} calls an enum's input or output, which the leaves lack"
             ))
         } else if let Some(e) = values.iter().find(|e| crate::pgtypes::reads_array_text(e)) {
             Some(format!(
@@ -1856,6 +1862,8 @@ fn transported(ty: PgType) -> PgType {
         | PgType::Tsquery
         | PgType::Composite { .. }
         | PgType::Enum { .. } => PgType::Text,
+        // The oid, which the leaves' domain over oid takes by assignment.
+        PgType::Reg(_) => PgType::Oid,
         ty => without_length(ty),
     }
 }
@@ -1952,6 +1960,24 @@ pub(crate) fn new_value(
     if ty == PgType::Money {
         return money_value(value, field);
     }
+    // An enum's or an enum[]'s labels to a column of another type, enum_out as its assignment
+    // cast through text reads it: the values are keys and labels.
+    let labeled;
+    let value = match crate::enums::of_column(field) {
+        Some(_)
+            if !matches!(
+                ty,
+                PgType::Enum { .. } | PgType::Array(crate::types::Element::Enum { .. }, _)
+            ) =>
+        {
+            labeled = match value.data_type() {
+                DataType::List(_) => crate::enums::list_labels(value)?,
+                _ => Arc::new(crate::enums::labels(value)) as ArrayRef,
+            };
+            &labeled
+        }
+        _ => value,
+    };
     // An inet's or a cidr's key as it is, an inet's made a cidr (its assignment cast,
     // inet_to_cidr); a text read by the column's input.
     if matches!(ty, PgType::Inet | PgType::Cidr) && crate::pgtypes::is_network(field) {
@@ -3103,7 +3129,10 @@ pub(crate) fn leaf_sql(expr: Expr) -> Result<String> {
     }
     // The unparser writes a record as a struct literal (`{"f1": f}`), which Postgres cannot read.
     let record = expr.exists(|e| {
-        Ok(matches!(e, Expr::ScalarFunction(f) if f.func.name() == "strata_record_out"))
+        Ok(matches!(e, Expr::ScalarFunction(f) if matches!(
+            f.func.name(),
+            "strata_record_out" | "strata_record_as" | "strata_record_in" | "named_struct"
+        )))
     })?;
     if record {
         return Err(DataFusionError::NotImplemented(format!(

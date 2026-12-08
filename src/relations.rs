@@ -712,8 +712,35 @@ impl Relations {
 
     /// What `'name'::regclass` is: the oid of the relation of that name, as an identifier
     /// (`t`, `"T"`, `public.t`, `pg_catalog.pg_class`), or the oid a number spells. An unknown
-    /// name is an error, as in Postgres.
+    /// name is an error, as in Postgres, at the literal regclassin read.
     pub async fn class_oids(&self, names: &[Option<&str>]) -> DfResult<Vec<Option<i64>>> {
+        self.read_class_oids(names, true).await
+    }
+
+    /// A text's relations, as text_regclass and has_table_privilege(text) read it: a name only,
+    /// never the oid its digits spell, refused nowhere in the statement, as Postgres reads the
+    /// text when it runs.
+    pub async fn text_class_oids(&self, names: &[Option<&str>]) -> DfResult<Vec<Option<i64>>> {
+        if let Some(number) = (names.iter().flatten()).find(|n| n.trim().parse::<i64>().is_ok()) {
+            return Err(DataFusionError::External(Box::new(
+                crate::server::Refusal::new(
+                    "42P01",
+                    format!("relation \"{number}\" does not exist"),
+                ),
+            )));
+        }
+        self.read_class_oids(names, false).await
+    }
+
+    async fn read_class_oids(
+        &self,
+        names: &[Option<&str>],
+        placed: bool,
+    ) -> DfResult<Vec<Option<i64>>> {
+        let place = |refusal: crate::server::Refusal, name: &str| match placed {
+            true => refusal.literal(name),
+            false => refusal,
+        };
         let mut map: Option<HashMap<String, i64>> = None;
         let mut oids = Vec::with_capacity(names.len());
         for name in names {
@@ -721,8 +748,24 @@ impl Relations {
                 oids.push(None);
                 continue;
             };
-            if let Ok(oid) = name.trim().parse::<i64>() {
-                oids.push(Some(oid));
+            // regclassin's InvalidOid.
+            if name.trim() == "-" {
+                oids.push(Some(0));
+                continue;
+            }
+            // regclassin's oid: digits only, so "-1" is a name.
+            let digits = name.trim();
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                let oid = digits.parse::<u32>().map_err(|_| {
+                    DataFusionError::External(Box::new(place(
+                        crate::server::Refusal::new(
+                            "22003",
+                            format!("value \"{name}\" is out of range for type oid"),
+                        ),
+                        name,
+                    )))
+                })?;
+                oids.push(Some(i64::from(oid)));
                 continue;
             }
             let parts: Vec<String> = name
@@ -774,12 +817,13 @@ impl Relations {
                 Some(oid) => oids.push(Some(oid)),
                 // Named as read: lowercased, or what its quotes hold.
                 None => {
-                    return Err(DataFusionError::External(Box::new(
+                    return Err(DataFusionError::External(Box::new(place(
                         crate::server::Refusal::new(
                             "42P01",
                             format!("relation \"{}\" does not exist", parts.join(".")),
                         ),
-                    )));
+                        name,
+                    ))));
                 }
             }
         }
@@ -908,6 +952,13 @@ async fn oids(relations: &Relations, arg: &ArrayRef) -> DfResult<Vec<Option<i64>
         let names: Vec<Option<&str>> = names.as_string::<i32>().iter().collect();
         return relations.class_oids(&names).await;
     }
+    // An oid's bits, as an alias type's value holds it (4294967295 as -1).
+    if let Some(oids) = arg.as_primitive_opt::<datafusion::arrow::datatypes::Int32Type>() {
+        return Ok(oids
+            .iter()
+            .map(|o| o.map(|o| i64::from(o as u32)))
+            .collect());
+    }
     let numbers = datafusion::arrow::compute::cast(arg, &DataType::Int64)?;
     Ok(numbers
         .as_primitive::<datafusion::arrow::datatypes::Int64Type>()
@@ -1000,16 +1051,7 @@ impl AsyncScalarUDFImpl for Lookup {
         if self.what == What::TextClassOid {
             let names = datafusion::arrow::compute::cast(&arrays[0], &DataType::Utf8)?;
             let names: Vec<Option<&str>> = names.as_string::<i32>().iter().collect();
-            if let Some(number) = (names.iter().flatten()).find(|n| n.trim().parse::<i64>().is_ok())
-            {
-                return Err(DataFusionError::External(Box::new(
-                    crate::server::Refusal::new(
-                        "42P01",
-                        format!("relation \"{number}\" does not exist"),
-                    ),
-                )));
-            }
-            let oids = self.relations.class_oids(&names).await?;
+            let oids = self.relations.text_class_oids(&names).await?;
             return Ok(ColumnarValue::Array(Arc::new(
                 (oids.iter())
                     .map(|o| o.and_then(|o| i32::try_from(o).ok()))
@@ -1122,7 +1164,7 @@ impl AsyncScalarUDFImpl for Lookup {
             }
             What::ClassOid => Arc::new(
                 oids.iter()
-                    .map(|o| o.and_then(|o| i32::try_from(o).ok()))
+                    .map(|o| o.and_then(|o| u32::try_from(o).ok()).map(|o| o as i32))
                     .collect::<Int32Array>(),
             ),
             What::Name(_) | What::TextClassOid => unreachable!("returned above"),

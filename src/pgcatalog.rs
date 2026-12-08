@@ -1830,6 +1830,31 @@ pub fn reg_field(name: &str, kind: &str) -> FieldRef {
     )
 }
 
+/// The oid alias type of the values `field` holds: oids marked as one (a cast's, a column's), or
+/// the names reg_field marks.
+pub fn reg_of(field: &Field) -> Option<crate::types::Reg> {
+    let metadata = field.metadata();
+    let kind = match field.data_type() {
+        DataType::Int32 => metadata.get(REG_TYPE_KEY)?.as_str(),
+        DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8 => {
+            [
+                (REGCLASS, "regclass"),
+                (REGTYPE, "regtype"),
+                (REGPROC, "regproc"),
+                (REGNAMESPACE, "regnamespace"),
+                (REGROLE, "regrole"),
+                (REGCONFIG, "regconfig"),
+                (REGDICTIONARY, "regdictionary"),
+            ]
+            .into_iter()
+            .find(|(mark, _)| metadata.contains_key(*mark))?
+            .1
+        }
+        _ => return None,
+    };
+    crate::types::Reg::of(kind)
+}
+
 /// What `oid::regtype` prints: format_type's name, `-` for 0, the number for an unknown oid.
 pub fn type_name(oid: i64) -> String {
     if oid == 0 {

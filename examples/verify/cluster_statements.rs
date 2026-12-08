@@ -59,6 +59,17 @@ pub async fn checks(ctx: &Ctx, report: &mut Report) -> Result<()> {
             "REMOVE LEAF $1 declared varchar: {:?}",
             typed.params()
         );
+        // pg_prepared_statements lists it with the type it was declared, as Describe gives it.
+        let listed = rows(
+            client,
+            "SELECT array_to_string(parameter_types, ',') FROM pg_prepared_statements \
+             WHERE statement = 'REMOVE LEAF $1'",
+        )
+        .await?;
+        ensure!(
+            listed == [["character varying"]],
+            "REMOVE LEAF $1 declared varchar, listed {listed:?}"
+        );
         for (sql, types, code) in REFUSED_AT_PARSE {
             let got = match client.prepare_typed(sql, types).await {
                 Ok(_) => bail!("Parse took {sql}"),

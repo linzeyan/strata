@@ -609,7 +609,7 @@ impl Distinct {
                 // float8's equality: -0 is 0, NaN is NaN.
                 let key = match x {
                     x if x.is_nan() => "NaN".to_owned(),
-                    x if x == 0.0 => "0".to_owned(),
+                    0.0 => "0".to_owned(),
                     x => x.to_bits().to_string(),
                 };
                 if self.seen.insert(key) {

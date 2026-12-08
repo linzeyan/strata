@@ -558,7 +558,7 @@ fn compare(e: Expr, schema: &DFSchema) -> DfResult<Transformed<Expr>> {
                 "least" => Some(Pick::Least),
                 "nullif" => Some(Pick::Nullif),
                 _ => None,
-            } && let Some(vector) = f.args.iter().find_map(|a| ty(a))
+            } && let Some(vector) = f.args.iter().find_map(&ty)
                 && (f.args.iter()).all(|a| {
                     let a = match a {
                         Expr::Cast(c) => c.expr.as_ref(),

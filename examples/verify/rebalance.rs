@@ -252,6 +252,9 @@ impl Suite {
             "CREATE TABLE rb_net (k inet NOT NULL, n int NOT NULL) WITH (shard_key = 'k')",
             "INSERT INTO rb_net SELECT ('10.' || (value / 256) || '.' || (value % 256) || '.1/' \
              || (8 + value % 25))::inet, value FROM generate_series(1, 300) AS value",
+            "CREATE TABLE rb_rnet (k cidr NOT NULL, n int NOT NULL) WITH (shard_key = 'k')",
+            "INSERT INTO rb_rnet SELECT ('10.' || (value / 256) || '.' || (value % 256) || '.0/24')::cidr, \
+             value FROM generate_series(1, 300) AS value",
             "CREATE TABLE rb_cnet (k cidr NOT NULL, n int NOT NULL) \
              WITH (shard_key = 'k', storage = 'columnstore')",
             "INSERT INTO rb_cnet SELECT ('10.' || (value / 256) || '.' || (value % 256) || '.0/24')::cidr, \
@@ -1013,8 +1016,17 @@ impl Suite {
             "is not removed",
         )
         .await?;
+        // What a move that failed leaves on the leaf it was going to: DROP LEAF drops it first.
+        let gone = &connect_leaves().await?[2];
+        exec(gone, "CREATE SCHEMA p0").await?;
         let client = connect(&dsn(B)).await?;
         exec(&client, &format!("DROP LEAF '{leaf}'")).await?;
+        let copies = column(
+            gone,
+            "SELECT nspname FROM pg_namespace WHERE nspname ~ '^p[0-9]+$'",
+        )
+        .await?;
+        ensure!(copies.is_empty(), "DROP LEAF left {copies:?}");
         let meta = connect(&meta()?).await?;
         let rows = first_row(
             &meta,
@@ -1910,7 +1922,7 @@ async fn renamed(listen: &str) -> Result<String> {
     ensure!(b == "14", "gen computed b = {b} for a = 7");
     // Each inet and cidr key is found where its hash puts it: a point query reads that partition
     // alone.
-    for table in ["rb_net", "rb_cnet"] {
+    for table in ["rb_net", "rb_rnet", "rb_cnet"] {
         let keys = rows(
             &client,
             &format!("SELECT k::text, n FROM {table} WHERE n <= 300"),

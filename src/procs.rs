@@ -409,11 +409,8 @@ impl Catalog {
                 // anyrange's subtype is anyelement's, and its multirange anymultirange's
                 // (check_generic_type_consistency).
                 (ANYRANGE | ANYMULTIRANGE, Some(t)) => {
-                    let Some(sub) = crate::range::Sub::of_oid(t)
-                        .filter(|s| s.multi == (param == ANYMULTIRANGE))
-                    else {
-                        return None;
-                    };
+                    let sub = crate::range::Sub::of_oid(t)
+                        .filter(|s| s.multi == (param == ANYMULTIRANGE))?;
                     let r = crate::range::Sub::range(sub.base).wire().oid();
                     let m = crate::range::Sub::multirange(sub.base).wire().oid();
                     if !same(&mut range, r)

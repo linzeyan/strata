@@ -132,13 +132,24 @@ impl<S: ContextProvider> SqlToRel<'_, S> {
                     // (statement.rs assignment_cast): an int4's bits, a text's first byte. To an
                     // inet or a cidr too, each: the column would hold the keys of the values
                     // cast to one beside the text of unknowns (`VALUES ('1.2.3.4'::inet),
-                    // ('1.2.3.5')`), which no one cast of it reads.
+                    // ('1.2.3.5')`), which no one cast of it reads. To an oid alias type, whose
+                    // name its input function reads.
                     let mark = |f: &Field| f.metadata().get("strata.pg_type").cloned();
                     let network = is_network(column) && !column.data_type().is_nested();
-                    if (element_mark(column).is_some()
+                    // An enum, or an enum[], to a string column by enum_out (assignment_cast).
+                    let enumerated = Item::of(value, &empty_schema, None).is_some_and(|item| {
+                        mark(&item.field)
+                            .is_some_and(|m| m.trim_start_matches('"').starts_with("enum "))
+                            && mark(&item.field) != mark(column)
+                    });
+                    if enumerated
+                        || (element_mark(column).is_some()
                         && Item::of(value, &empty_schema, None).is_none_or(|item| {
                             element_mark(&item.field) != element_mark(column)
                         }))
+                        || (reg_kind(column).is_some()
+                            && Item::of(value, &empty_schema, None)
+                                .is_none_or(|item| reg_kind(&item.field) != reg_kind(column)))
                         || (network
                             && Item::of(value, &empty_schema, None)
                                 .is_none_or(|item| mark(&item.field) != mark(column)))
@@ -1623,6 +1634,15 @@ pub(crate) fn is_oid(field: &Field) -> bool {
         .metadata()
         .get("strata.pg_type")
         .is_some_and(|t| t == "oid")
+}
+
+/// strata: the oid alias type `field` is a value of (a regclass column's, a `::regclass` cast's):
+/// an Int32 marked so, whose text strata's casts read by the type's input function.
+pub(crate) fn reg_kind(field: &Field) -> Option<&str> {
+    match field.data_type() {
+        DataType::Int32 => field.metadata().get("pg.reg_type").map(String::as_str),
+        _ => None,
+    }
 }
 
 /// strata: whether `field` is money, an Int64 of cents marked so (strata's money.rs).

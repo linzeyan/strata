@@ -1585,11 +1585,10 @@ fn noticed_rows(
     queued: Queued,
     sink: Notices,
 ) -> Box<dyn Iterator<Item = PgWireResult<DataRow>> + Send + Sync> {
-    Box::new(encode_rows(fields, batch).map(move |row| {
+    Box::new(encode_rows(fields, batch).inspect(move |_row| {
         if let Some(raised) = queue(&queued).pop_front() {
             raise_into(&sink, raised);
         }
-        row
     }))
 }
 
@@ -3716,7 +3715,13 @@ impl Handler {
         }
         let names: Vec<String> = others.iter().map(|(name, _)| name.clone()).collect();
         let (select, target, set) = general_select(&statement, &names)?;
-        let df = self.plan(select, block, portal).await?;
+        let declared = portal.map_or(&[][..], |p| &p.statement.parameter_types[..]);
+        let settings = snapshot(&self.settings);
+        let df = plan_named(&self.state, select, declared, block, settings, false).await?;
+        let df = match portal {
+            Some(portal) => bind(df, portal).await?,
+            None => df,
+        };
         let interrupt = interrupt(&df.task_ctx())?;
         let (mut session, plan) = df.into_parts();
         if let Some(returned) = returned {
@@ -3756,6 +3761,68 @@ impl Handler {
             .collect::<Result<Vec<_>>>()?;
         let schema = provider.schema();
         let width = schema.fields().len();
+        // An oid alias type's new value read by the type's input function (relations.rs
+        // RegText): a relation's name only an async lookup reads, which new_value cannot run.
+        let reg = |i: usize| matches!(def.columns[i].ty, crate::types::PgType::Reg(_));
+        // A string literal's name refused at the literal, as regclass_values does for VALUES.
+        // A regclass's is read by regclassin, as there (digits are the oid, `-` is 0): its
+        // column takes that oid, not the text_regclass of the new value's text.
+        let mut regclassin: HashMap<usize, ScalarValue> = HashMap::new();
+        if let Statement::Update(update) = &statement {
+            for (j, (assignment, &i)) in update.assignments.iter().zip(&set).enumerate() {
+                if def.columns[i].ty == crate::types::PgType::Reg(crate::types::Reg::Class)
+                    && let Expr::Value(datafusion::sql::sqlparser::ast::ValueWithSpan {
+                        value: SqlValue::SingleQuotedString(text),
+                        ..
+                    }) = &assignment.value
+                {
+                    let read = (session.udf(crate::relations::REGCLASS_OID)?).call(vec![
+                        PlanExpr::Literal(ScalarValue::Utf8(Some(text.clone())), None),
+                    ]);
+                    let projection = LogicalPlanBuilder::empty(true).project([read])?.build()?;
+                    let batches = DataFrame::new(session.clone(), projection)
+                        .collect()
+                        .await?;
+                    let batch = batches.first().context("a constant's row")?;
+                    regclassin.insert(j, ScalarValue::try_from_array(batch.column(0), 0)?);
+                }
+                if let crate::types::PgType::Reg(kind) = def.columns[i].ty
+                    && kind != crate::types::Reg::Class
+                    && let Expr::Value(datafusion::sql::sqlparser::ast::ValueWithSpan {
+                        value: SqlValue::SingleQuotedString(text),
+                        ..
+                    }) = &assignment.value
+                    && text != "-"
+                    && let Some(Err(refusal)) = crate::pgcatalog::element_oid(kind.name(), text)
+                {
+                    bail!(refusal.literal(text));
+                }
+            }
+        }
+        let plan = match set.iter().any(|&i| reg(i)) {
+            false => plan,
+            true => {
+                let exprs = (plan.schema().columns().into_iter().enumerate()).map(|(k, c)| {
+                    let column = PlanExpr::Column(c.clone());
+                    let j = k.checked_sub(width);
+                    match j.and_then(|j| set.get(j)) {
+                        Some(&i) if reg(i) => {
+                            let value = match j.and_then(|j| regclassin.get(&j)) {
+                                Some(oid) => PlanExpr::Literal(oid.clone(), None),
+                                None => column,
+                            };
+                            PlanExpr::Cast(datafusion::logical_expr::Cast::new_from_field(
+                                Box::new(value),
+                                Arc::clone(&schema.fields()[i]),
+                            ))
+                            .alias_qualified(c.relation.clone(), c.name.clone())
+                        }
+                        _ => column,
+                    }
+                });
+                LogicalPlanBuilder::from(plan).project(exprs)?.build()?
+            }
+        };
         let write = async {
             let found = DataFrame::new(session.clone(), plan)
                 .execute_stream()
@@ -4068,6 +4135,19 @@ impl Handler {
                     PlanExpr::Column(PlanColumn::new(Some("stdin"), input.field(at).name()))
                 }
                 None => default(),
+            };
+            // A regclass's text (copy.rs Decoder), read as regclassin reads it: an oid's
+            // digits or a relation's name, which only the async lookup knows.
+            let value = match positions.iter().position(|&p| p == i) {
+                Some(at)
+                    if *input.field(at).data_type() == DataType::Utf8
+                        && crate::pgcatalog::reg_of(field) == Some(crate::types::Reg::Class) =>
+                {
+                    session
+                        .udf(crate::relations::REGCLASS_OID)?
+                        .call(vec![value])
+                }
+                _ => value,
             };
             values.push(
                 match crate::pgtypes::cast_by_field(field) {
@@ -4467,11 +4547,27 @@ async fn plan_statement(
     block: Option<&Arc<TxBlock>>,
     settings: Snapshot,
 ) -> Result<DataFrame> {
+    plan_named(state, statement, declared, block, settings, true).await
+}
+
+/// `names`: oid alias columns read as names (relations.rs reg_names); without, as the oids the
+/// leaves store, which the rows an UPDATE or DELETE finds must match (general_dml).
+async fn plan_named(
+    state: &State,
+    statement: Statement,
+    declared: &[Option<Type>],
+    block: Option<&Arc<TxBlock>>,
+    settings: Snapshot,
+    names: bool,
+) -> Result<DataFrame> {
     let mut session = session(state, block, settings).await;
     declare(&mut session, declared)?;
     let mut statement = statement;
     if let Statement::Insert(insert) = &mut statement {
         fill_defaults(&session, insert).await?;
+    }
+    if let Statement::Update(update) = &mut statement {
+        update_defaults(&session, update).await?;
     }
     if let Statement::Delete(delete) = &mut statement {
         dealias(delete);
@@ -4536,8 +4632,12 @@ async fn plan_statement(
     session
         .config_mut()
         .set_extension(Arc::new(Written(written)));
-    let plan = crate::relations::reg_names(plan, &session)?;
+    let plan = match names {
+        true => crate::relations::reg_names(plan, &session)?,
+        false => plan,
+    };
     let plan = nullable_values(plan)?;
+    let plan = regclass_values(&session, plan).await?;
     read_literals(&session, &plan).await?;
     Ok(DataFrame::new(session, plan))
 }
@@ -4577,6 +4677,89 @@ async fn read_literals(session: &SessionState, plan: &LogicalPlan) -> Result<()>
         true => Err(e),
         false => Ok(()),
     }
+}
+
+/// A VALUES's constant cast to a regclass column (`INSERT … VALUES ('t')`), read before the
+/// statement runs: a relation's name is read by an async function (relations.rs RegText), which
+/// DataFusion runs in projections and filters, not in a VALUES's rows.
+async fn regclass_values(session: &SessionState, plan: LogicalPlan) -> Result<LogicalPlan> {
+    use datafusion::common::DFSchema;
+    use datafusion::logical_expr::{Cast, ExprSchemable};
+    let regclass = |e: &PlanExpr| {
+        matches!(e, PlanExpr::Cast(Cast { expr, field })
+        if crate::pgcatalog::reg_of(field) == Some(crate::types::Reg::Class)
+            && expr.column_refs().is_empty()
+            && !expr.exists(|e| Ok(matches!(e, PlanExpr::Placeholder(_)))).unwrap_or(true)
+            && expr.get_type(&DFSchema::empty()).is_ok_and(|t| {
+                matches!(t, DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8)
+            }))
+    };
+    let mut casts: Vec<PlanExpr> = Vec::new();
+    // The other alias types' string literals, read by their input functions here to refuse a
+    // name at the literal: a parameter's text (`EXECUTE p('x')`) is placed nowhere.
+    let mut refused = None;
+    plan.apply_with_subqueries(|node| {
+        if let LogicalPlan::Values(values) = node {
+            for e in values.values.iter().flatten() {
+                if regclass(e) && !casts.contains(e) {
+                    casts.push(e.clone());
+                }
+                if let PlanExpr::Cast(Cast { expr, field }) = e
+                    && let Some(reg) = crate::pgcatalog::reg_of(field)
+                    && reg != crate::types::Reg::Class
+                    && let PlanExpr::Literal(ScalarValue::Utf8(Some(text)), _) = expr.as_ref()
+                    && text != "-"
+                    && let Some(Err(refusal)) = crate::pgcatalog::element_oid(reg.name(), text)
+                {
+                    refused = Some(refusal.literal(text));
+                    return Ok(TreeNodeRecursion::Stop);
+                }
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    if let Some(refusal) = refused {
+        bail!(refusal);
+    }
+    if casts.is_empty() {
+        return Ok(plan);
+    }
+    // A string literal is read by regclassin, which takes digits for the oid; a text's cast is
+    // text_regclass (relations.rs TextClassOid), which never does.
+    let regclassin = session.udf(crate::relations::REGCLASS_OID)?;
+    let read = (casts.iter().enumerate()).map(|(i, c)| {
+        let read = match c {
+            PlanExpr::Cast(Cast { expr, .. }) if matches!(**expr, PlanExpr::Literal(..)) => {
+                regclassin.call(vec![expr.as_ref().clone()])
+            }
+            c => c.clone(),
+        };
+        read.alias(i.to_string())
+    });
+    let projection = LogicalPlanBuilder::empty(true).project(read)?.build()?;
+    let batches = DataFrame::new(session.clone(), projection)
+        .collect()
+        .await?;
+    let batch = batches.first().context("a constant's row")?;
+    let oids = (0..casts.len())
+        .map(|i| ScalarValue::try_from_array(batch.column(i), 0))
+        .collect::<datafusion::error::Result<Vec<_>>>()?;
+    Ok(plan
+        .transform_up_with_subqueries(|node| match node {
+            LogicalPlan::Values(mut values) => {
+                for e in values.values.iter_mut().flatten() {
+                    if let Some(i) = casts.iter().position(|c| c == e)
+                        && let PlanExpr::Cast(Cast { field, .. }) = e
+                    {
+                        let oid = PlanExpr::Literal(oids[i].clone(), None);
+                        *e = PlanExpr::Cast(Cast::new_from_field(Box::new(oid), field.clone()));
+                    }
+                }
+                Ok(Transformed::yes(LogicalPlan::Values(values)))
+            }
+            node => Ok(Transformed::no(node)),
+        })?
+        .data)
 }
 
 /// A planned query with Postgres's semantics where DataFusion's planner has others: subqueries,
@@ -5598,27 +5781,10 @@ async fn fill_defaults(session: &SessionState, insert: &mut Insert) -> Result<()
     };
     let def = &table.def;
     let column = |name: &str| ObjectName::from(vec![Ident::new(name)]);
-    let default = |c: &crate::types::Column| -> Result<Expr> {
-        // A column of a domain without a DEFAULT of its own takes the domain's (typdefault).
-        let domain = (c.default.is_none())
-            .then(|| {
-                c.domain
-                    .and_then(|d| crate::domains::current(d).ok()?.default)
-            })
-            .flatten();
-        Ok(
-            match (c.default.as_ref().or(domain.as_ref()), c.auto_increment) {
-                (Some(sql), false) => Parser::new(&PostgreSqlDialect {})
-                    .try_with_sql(sql)?
-                    .parse_expr()?,
-                _ => Expr::value(SqlValue::Null),
-            },
-        )
-    };
     if insert.source.is_none() {
         // DEFAULT VALUES: the first column's default given, DataFusion fills the others.
         let first = &def.columns[0];
-        let sql = format!("VALUES ({})", default(first)?);
+        let sql = format!("VALUES ({})", column_default(first)?);
         insert.source = Some(
             Parser::new(&PostgreSqlDialect {})
                 .try_with_sql(&sql)?
@@ -5653,9 +5819,7 @@ async fn fill_defaults(session: &SessionState, insert: &mut Insert) -> Result<()
     };
     for row in &mut values.rows {
         for (i, expr) in row.content.iter_mut().enumerate() {
-            let is_default = matches!(expr, Expr::Identifier(ident)
-                if ident.quote_style.is_none() && ident.value.eq_ignore_ascii_case("default"));
-            if !is_default {
+            if !is_default(expr) {
                 continue;
             }
             let name = listed.get(i).context("more values than columns")?;
@@ -5666,8 +5830,71 @@ async fn fill_defaults(session: &SessionState, insert: &mut Insert) -> Result<()
                 .ok_or_else(|| {
                     Refusal::new("42703", format!("column \"{name}\" does not exist"))
                 })?;
-            *expr = default(c)?;
+            *expr = column_default(c)?;
         }
+    }
+    Ok(())
+}
+
+/// The column's DEFAULT, or its domain's (typdefault), or NULL: a serial's id comes from the sink.
+fn column_default(c: &crate::types::Column) -> Result<Expr> {
+    let domain = (c.default.is_none())
+        .then(|| {
+            c.domain
+                .and_then(|d| crate::domains::current(d).ok()?.default)
+        })
+        .flatten();
+    Ok(
+        match (c.default.as_ref().or(domain.as_ref()), c.auto_increment) {
+            (Some(sql), false) => Parser::new(&PostgreSqlDialect {})
+                .try_with_sql(sql)?
+                .parse_expr()?,
+            _ => Expr::value(SqlValue::Null),
+        },
+    )
+}
+
+fn is_default(expr: &Expr) -> bool {
+    matches!(expr, Expr::Identifier(ident)
+        if ident.quote_style.is_none() && ident.value.eq_ignore_ascii_case("default"))
+}
+
+/// `SET c = DEFAULT` as the column's default, which DataFusion would read as a column named
+/// default. A serial's next id is the sink's, which an UPDATE does not reach.
+async fn update_defaults(session: &SessionState, update: &mut Update) -> Result<()> {
+    if !update.assignments.iter().any(|a| is_default(&a.value)) {
+        return Ok(());
+    }
+    let TableFactor::Table { name, .. } = &update.table.relation else {
+        return Ok(());
+    };
+    let reference = object_name_to_table_reference(name.clone(), true)?;
+    let Some(provider) = table(session, &reference).await? else {
+        return Ok(());
+    };
+    let Some(table) = provider.downcast_ref::<DistributedTable>() else {
+        return Ok(());
+    };
+    for assignment in &mut update.assignments {
+        if !is_default(&assignment.value) {
+            continue;
+        }
+        let AssignmentTarget::ColumnName(name) = &assignment.target else {
+            continue;
+        };
+        let Some(name) = name.0.last().and_then(|p| p.as_ident()).map(normalized) else {
+            continue;
+        };
+        let Some(c) = table.def.columns.iter().find(|c| c.name == name) else {
+            continue;
+        };
+        ensure!(
+            !c.auto_increment,
+            Refusal::unsupported(format!(
+                "SET {name} = DEFAULT of a column whose default is a sequence's next value"
+            ))
+        );
+        assignment.value = column_default(c)?;
     }
     Ok(())
 }
@@ -5676,10 +5903,11 @@ fn default_in_values(insert: &Insert) -> bool {
     let Some(SetExpr::Values(values)) = insert.source.as_ref().map(|q| q.body.as_ref()) else {
         return false;
     };
-    values.rows.iter().flat_map(|row| &row.content).any(|e| {
-        matches!(e, Expr::Identifier(ident)
-            if ident.quote_style.is_none() && ident.value.eq_ignore_ascii_case("default"))
-    })
+    values
+        .rows
+        .iter()
+        .flat_map(|row| &row.content)
+        .any(is_default)
 }
 
 /// The connection's block, locked while a statement runs. Unlocked, it tells SHOW PROCESSLIST what

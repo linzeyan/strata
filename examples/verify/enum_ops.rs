@@ -16,8 +16,9 @@ use crate::enums::{Raw, copied_out, line, refused_code, wait_flushed};
 use crate::roles::{answer, connect_noticed};
 
 const CLEANUP: &[&str] = &[
-    "DROP TABLE IF EXISTS vo_r, vo_c, vo_k, vo_d, vo_w, vo_w2",
-    "DROP TYPE IF EXISTS vo_mood, vo_other",
+    "DROP VIEW IF EXISTS vo_v",
+    "DROP TABLE IF EXISTS vo_r, vo_c, vo_k, vo_d, vo_w, vo_w2, vo_p",
+    "DROP TYPE IF EXISTS vo_mood, vo_other, vo_pad",
 ];
 
 /// Where strata's columnstore table is declared so; Postgres's is a heap.
@@ -45,6 +46,8 @@ const SCRIPT: &[&str] = &[
     "SELECT DISTINCT a FROM vo_c ORDER BY a",
     "SELECT a, count(*) FROM vo_r GROUP BY a ORDER BY a DESC NULLS LAST",
     "SELECT min(a), max(a), array_agg(a[1] ORDER BY id) FROM vo_c",
+    "SELECT min(a), max(a) FROM vo_r",
+    "SELECT id, min(a), max(a) FROM vo_r GROUP BY id ORDER BY id",
     "SELECT r.id, c.id FROM vo_r r JOIN vo_c c ON r.a = c.a WHERE r.id < 4 ORDER BY 1",
     // Comparisons: an unknown is read as the array's type.
     "SELECT id, a = '{sad,happy}', a < ARRAY['ok'::vo_mood], a IS DISTINCT FROM '{}' \
@@ -89,10 +92,13 @@ const SCRIPT: &[&str] = &[
     "SELECT id, array_position(a, 'happy'), array_remove(a, 'sad'), \
      array_replace(a, 'ok', 'sad'), array_prepend('ok', a), array_append(a, 'ok'), \
      array_cat(a, a) FROM vo_r ORDER BY id",
+    "SELECT id, array_cat(a, '{ok}'), array_cat('{sad}', a) FROM vo_r ORDER BY id",
     "SELECT array_position(a, 'nope') FROM vo_r",
     // An element's text is its label.
     "SELECT id, concat(a), format('%s', a), to_json(a), to_jsonb(o), \
      array_to_string(a, '/', '-') FROM vo_r ORDER BY id",
+    "SELECT id, json_build_array(a), jsonb_build_object('a', a), concat_ws(',', a, 'x') \
+     FROM vo_r ORDER BY id",
     // The type of a column made of them, and of the catalog's.
     "CREATE TABLE vo_k AS SELECT id, a FROM vo_c WHERE id < 3",
     "SELECT *, pg_typeof(a) FROM vo_k ORDER BY id",
@@ -157,6 +163,12 @@ const SCRIPT: &[&str] = &[
     "ALTER TABLE vo_d ALTER COLUMN t TYPE vo_mood USING t::vo_mood",
     "UPDATE vo_d SET t = 'sad' WHERE id = 2",
     "SELECT id, t FROM vo_d ORDER BY t NULLS FIRST, id",
+    // A char(n)'s text to an enum is its output, trailing spaces and all (bpcharout).
+    "CREATE TYPE vo_pad AS ENUM ('ok', 'ok  ')",
+    "CREATE TABLE vo_p (id int PRIMARY KEY, c char(4))",
+    "INSERT INTO vo_p VALUES (1, 'ok'), (2, NULL)",
+    "ALTER TABLE vo_p ALTER COLUMN c TYPE vo_pad USING c::vo_pad",
+    "SELECT id, c, c::text = 'ok  ' FROM vo_p ORDER BY id",
     // DROP TYPE … CASCADE: the columns of the type and of its array go, those of the array first.
     "DROP TYPE vo_mood",
     "DROP TYPE vo_mood CASCADE",
@@ -503,6 +515,23 @@ async fn strata_only() -> Result<String> {
         "22P02",
     )
     .await?;
+    // What strata does not do of ALTER COLUMN TYPE to or from an enum, which Postgres does: a
+    // USING other than the column cast to a type, and arrays of enums.
+    for sql in [
+        "ALTER TABLE vo_r ALTER COLUMN m TYPE text USING 'x'",
+        "ALTER TABLE vo_r ALTER COLUMN m TYPE text USING t::text",
+        "ALTER TABLE vo_r ALTER COLUMN a TYPE text[]",
+    ] {
+        refused_code(&agg, sql, "0A000").await?;
+    }
+    // DROP TYPE … CASCADE drops a view of the type's column with it. Strata's NOTICE of the view
+    // is one of its own where Postgres's is in the DETAIL, so the transcript has no view.
+    exec(
+        &agg,
+        "CREATE VIEW vo_v AS SELECT id, m FROM vo_r; DROP TYPE vo_mood CASCADE",
+    )
+    .await?;
+    refused_code(&agg, "SELECT * FROM vo_v", "42P01").await?;
     for sql in CLEANUP {
         let _ = agg.simple_query(sql).await;
     }

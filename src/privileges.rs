@@ -2502,7 +2502,7 @@ impl HasPrivilege {
         }
         let names = texts(array)?;
         let names: Vec<Option<&str>> = names.iter().map(|n| n.as_deref()).collect();
-        self.relations.class_oids(&names).await
+        self.relations.text_class_oids(&names).await
     }
 
     /// The relations of `oids`: None for an oid of none, as Postgres answers NULL.

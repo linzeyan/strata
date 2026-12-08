@@ -1188,12 +1188,15 @@ pub async fn create_domain(
             }
             None => (
                 row.get(1),
-                crate::types::PgType::from_typname(&typname).ok_or_else(|| {
-                    Refusal::unsupported(format!(
-                        "type {} is not supported as a domain's base type",
-                        create.data_type
-                    ))
-                })?,
+                // An alias type's: the leaves' would name their catalog's objects (PgType::Reg).
+                crate::types::PgType::from_typname(&typname)
+                    .filter(|ty| !matches!(ty, crate::types::PgType::Reg(_)))
+                    .ok_or_else(|| {
+                        Refusal::unsupported(format!(
+                            "type {} is not supported as a domain's base type",
+                            create.data_type
+                        ))
+                    })?,
             ),
         },
     };
@@ -2038,15 +2041,16 @@ fn dependents(
         Composite,
         Domain(&'a UserType),
     }
+    type Holder<'a> = (
+        i64,
+        Who<'a>,
+        &'a str,
+        Vec<(i16, &'a str, Option<u32>, crate::types::PgType)>,
+    );
     // Tables' columns, composite types' attributes and domains over the type, by when each was
     // made (pg_depend's order, measured on 17): a type's oid and a table's `created` come from
     // one sequence.
-    let mut holders: Vec<(
-        i64,
-        Who<'_>,
-        &str,
-        Vec<(i16, &str, Option<u32>, crate::types::PgType)>,
-    )> = (tables.iter())
+    let mut holders: Vec<Holder<'_>> = (tables.iter())
         .map(|t| {
             let columns = (t.columns.iter())
                 .map(|c| (c.attnum, c.name.as_str(), c.domain, c.ty))

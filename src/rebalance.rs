@@ -629,7 +629,10 @@ async fn drop_leaf(state: &State, leaf: usize, address: &str) -> Result<()> {
         )
     };
     ensure!(
-        state.meta.removed_leaves(&[node.dsn.clone()]).await?[0],
+        state
+            .meta
+            .removed_leaves(std::slice::from_ref(&node.dsn))
+            .await?[0],
         not_empty("the leaf is not removed".to_owned())
     );
     let hosted = state.cluster.map().iter().filter(|&&l| l == leaf).count();

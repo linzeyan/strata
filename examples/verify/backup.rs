@@ -419,8 +419,7 @@ impl Suite {
         let line = a
             .log()?
             .lines()
-            .filter(|line| line.contains("backup written"))
-            .last()
+            .rfind(|line| line.contains("backup written"))
             .map(str::to_owned)
             .context("no backup written")?;
         let copied = log_number(&line, "copied")?;

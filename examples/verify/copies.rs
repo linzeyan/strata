@@ -20,15 +20,15 @@ const SCHEMA: &str = "copy_6i";
 /// columnstore's WITH on strata's second run (the transcript shows the statement as written);
 ///`flush <table>` waits until strata's columnstore
 /// table has no hot rows (STRATA_FLUSH_ROWS=1), and is nothing on Postgres.
-type Step = (String, Vec<u8>);
+pub(crate) type Step = (String, Vec<u8>);
 
-fn step(sql: &str, data: &[u8]) -> Step {
+pub(crate) fn step(sql: &str, data: &[u8]) -> Step {
     (sql.to_owned(), data.to_vec())
 }
 
 /// What a server answers to `script`, one line per message. COPY data goes in pieces of 7 bytes,
 /// so that rows and characters span CopyData messages.
-async fn transcript(
+pub(crate) async fn transcript(
     dsn: &str,
     params: &[(&str, &str)],
     script: &[Step],
@@ -167,6 +167,8 @@ const REFUSED: &[(&str, &str, &str)] = &[
     ("n", "numeric", "abc"),
     ("n2", "numeric(5,2)", "1e9"),
     ("n3", "numeric(4,2)", "123.456"),
+    ("n4", "numeric(3,1)", "1_000"),
+    ("n5", "numeric(3,1)", "Infinity"),
     ("b", "bool", "maybe"),
     ("d", "date", "2020-13-01"),
     ("ts", "timestamp", "2020-01-01 25:00"),
@@ -1429,6 +1431,15 @@ fn constraint_script() -> Vec<Step> {
         "COPY c6_n FROM STDIN",
         many.replace("bad", "2").as_bytes(),
     ));
+    // Past a chunk the INSERT has written (16 MiB): the line is counted from the rows handed
+    // since.
+    let wide: String = (1..=24000)
+        .map(|i| match i {
+            23000 => format!("{i}\t\\N\t1\t1\t1\n"),
+            _ => format!("{i}\t{}\t1\t1\t1\n", "x".repeat(1000)),
+        })
+        .collect();
+    script.push(step("COPY c6_n FROM STDIN", wide.as_bytes()));
     script.push(step("flush c6_n", b""));
     script.push(step("SELECT count(*) FROM c6_n", b""));
     script
@@ -1540,7 +1551,7 @@ fn element_script() -> Vec<Step> {
         script.push(step("COPY c6_a (k, v) FROM STDIN (FORMAT binary)", &data));
     }
     script.push(step("flush c6_a", b""));
-    script.push(step("SELECT k, v, c, j, w FROM c6_a ORDER BY k", b""));
+    script.push(step("SELECT k, v, c, j, w FROM c6_a ORDER BY k, v", b""));
     script
 }
 
@@ -1578,6 +1589,15 @@ fn numeric_script() -> Vec<Step> {
         script.push(step(sql, b""));
     }
     script.push(step("COPY c6_num (k, z) FROM STDIN", b"1\t1\n"));
+    script.push(step(
+        "COPY c6_num (k, n, m) FROM STDIN",
+        b"4\t1_0.5\t0x1F\n5\t-0o17\t0b1_1\n",
+    ));
+    script.push(step("flush c6_num", b""));
+    script.push(step(
+        "SELECT k, n, m FROM c6_num WHERE k >= 4 ORDER BY k",
+        b"",
+    ));
     script
 }
 
@@ -1677,7 +1697,8 @@ pub async fn checks(report: &mut Report) {
     );
     report.check(
         "INSERT and UPDATE refuse a value past a numeric(p,s) column as Postgres does, 22003 \
-         numeric field overflow with apply_typmod's DETAIL, as COPY does",
+         numeric field overflow with apply_typmod's DETAIL, as COPY does; COPY reads a \
+         numeric(p,s) field with numeric_in's _ separators and 0x/0o/0b integers",
         alike(&numeric_script()).await,
     );
 }

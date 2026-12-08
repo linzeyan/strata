@@ -14,6 +14,7 @@ use crate::roles::{answer, connect_noticed};
 
 const CLEANUP: &[&str] = &[
     "DROP VIEW IF EXISTS vu_v",
+    "DROP DOMAIN IF EXISTS vu_d",
     "DROP TABLE IF EXISTS vu_t",
     "DROP TYPE IF EXISTS vu_mood, vu_feeling, vu_e, _vu_e, vu_e2, vu_q, \"Vu Odd\", vu_b, vu_dup, \
      vu_x, vu_n, vu_o, vu_k, vu_long_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -477,9 +478,26 @@ async fn strata_only() -> Result<String> {
     exec(&agg, "CREATE TYPE vu_x AS ENUM ()").await?;
     let moved = refused_code(&agg, "ALTER TYPE vu_x SET SCHEMA pg_catalog", "0A000").await;
     let renamed = refused_code(&agg, "ALTER TYPE vu_x RENAME TO int4", "0A000").await;
+    // A CHECK of a domain over an enum would see the leaves' keys.
+    let checked = refused_code(
+        &agg,
+        "CREATE DOMAIN vu_d AS vu_x CHECK (VALUE IS NOT NULL)",
+        "0A000",
+    )
+    .await;
+    exec(&agg, "CREATE DOMAIN vu_d AS vu_x").await?;
+    let added = refused_code(
+        &agg,
+        "ALTER DOMAIN vu_d ADD CHECK (VALUE IS NOT NULL)",
+        "0A000",
+    )
+    .await;
+    exec(&agg, "DROP DOMAIN vu_d").await?;
     exec(&agg, "DROP TYPE vu_x").await?;
     moved?;
     renamed?;
+    checked?;
+    added?;
     Ok(format!("{partitions} partition schemas"))
 }
 

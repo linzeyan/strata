@@ -123,6 +123,7 @@ pub async fn checks(log: &str, bin: &str) -> Result<()> {
     group!(crate::ranges::checks(&ctx, &mut report).await?);
     group!(crate::tsfuncs::checks(&ctx, &mut report).await?);
     group!(crate::tsparity::checks(&ctx, &mut report).await?);
+    group!(crate::reg_columns::checks(&ctx, &mut report).await?);
     group!(crate::roles::checks(&mut report).await);
     group!(crate::privileges::checks(&mut report).await);
     group!(crate::access::checks(&mut report).await);
@@ -3530,8 +3531,80 @@ async fn time_zone(ctx: &Ctx, report: &mut Report) -> Result<()> {
         "a startup parameter SET would refuse refuses the connection, as on Postgres",
         result,
     );
+
+    // No TimeZone asked for (D275): strata's default is meta's, Etc/UTC, and the leaves compute
+    // in it, whatever their own zone (Asia/Taipei in docker-compose).
+    let result = async {
+        ctx.meta
+            .batch_execute(&format!(
+                "DROP SCHEMA IF EXISTS tzd_oracle CASCADE; CREATE SCHEMA tzd_oracle; \
+                 SET search_path = tzd_oracle; CREATE TABLE tzd ({TZ_DEFAULT_COLUMNS}); \
+                 CREATE TABLE tzdc ({TZ_DEFAULT_COLUMNS}); RESET search_path"
+            ))
+            .await?;
+        exec(
+            &ctx.agg,
+            &format!(
+                "CREATE TABLE tzd ({TZ_DEFAULT_COLUMNS}) WITH (shard_key = 'k'); \
+                 CREATE TABLE tzdc ({TZ_DEFAULT_COLUMNS}) WITH (shard_key = 'k', storage = 'columnstore')"
+            ),
+        )
+        .await?;
+        let strata = connect(&aggregator()?).await?;
+        let oracle = connect(&format!("{} options='-c search_path=tzd_oracle'", meta()?)).await?;
+        let mut seen = answers(&strata, TZ_DEFAULT).await;
+        let mut want = answers(&oracle, TZ_DEFAULT).await;
+        wait_flushed(ctx, "tzdc").await?;
+        seen.extend(answers(&strata, TZ_DEFAULT_READS).await);
+        want.extend(answers(&oracle, TZ_DEFAULT_READS).await);
+        exec(&ctx.agg, "DROP TABLE tzd; DROP TABLE tzdc").await?;
+        ctx.meta
+            .batch_execute("DROP SCHEMA tzd_oracle CASCADE")
+            .await?;
+        let differs: Vec<String> = (seen.iter().zip(&want))
+            .filter(|(a, b)| a != b)
+            .map(|(a, b)| format!("strata    {a}\n  postgres  {b}"))
+            .collect();
+        ensure!(differs.is_empty(), "{}", differs.join("\n"));
+        Ok(())
+    }
+    .await;
+    report.check(
+        "with no TimeZone asked for, SHOW, current_setting, pg_settings and RESET give meta's \
+         Etc/UTC, and timestamptz filters and groups the leaves compute are in it",
+        result,
+    );
     Ok(())
 }
+
+const TZ_DEFAULT_COLUMNS: &str = "k int NOT NULL, ts timestamptz";
+
+/// Of a session that names no TimeZone.
+const TZ_DEFAULT: &[&str] = &[
+    "SHOW TimeZone",
+    "SELECT current_setting('TimeZone')",
+    "SELECT setting, reset_val FROM pg_settings WHERE name = 'TimeZone'",
+    "SET TimeZone = 'Asia/Taipei'",
+    "RESET TimeZone",
+    "SHOW TimeZone",
+    "SET TimeZone = 'Asia/Taipei'",
+    "SET TimeZone TO DEFAULT",
+    "SHOW TimeZone",
+    "INSERT INTO tzd VALUES (1, '2024-01-02 20:00:00+00'), (2, '2024-01-02 04:00:00+00'), \
+     (3, '2024-01-01 18:00:00+00')",
+    "INSERT INTO tzdc SELECT * FROM tzd",
+];
+
+/// What the leaves compute of a timestamptz: in Asia/Taipei, 20:00+00 is the next day.
+const TZ_DEFAULT_READS: &[&str] = &[
+    "SELECT k, ts FROM tzd ORDER BY k",
+    "SELECT k FROM tzd WHERE date_trunc('day', ts) = '2024-01-02 00:00:00+00' ORDER BY k",
+    "SELECT k FROM tzd WHERE extract(hour FROM ts) = 20 ORDER BY k",
+    "SELECT k FROM tzd WHERE ts::date = '2024-01-02' ORDER BY k",
+    "SELECT date_trunc('day', ts), count(*) FROM tzd GROUP BY 1 ORDER BY 1",
+    "SELECT k FROM tzdc WHERE date_trunc('day', ts) = '2024-01-02 00:00:00+00' ORDER BY k",
+    "SELECT k FROM tzdc WHERE ts::date = '2024-01-02' ORDER BY k",
+];
 
 /// A statement that runs past the session's statement_timeout is cancelled with Postgres's 57014
 /// and message, each statement of a string timed on its own, and the connection goes on.
@@ -8500,6 +8573,7 @@ const REGCLASS_PLACES: &[&str] = &[
     "SELECT CAST('nosuch' AS regclass)",
     "SELECT regclass 'nosuch'",
     "SELECT regclass 'pg_class'",
+    "SELECT regclass '1259', regtype '23'",
     "SELECT 'nosuch.t'::regclass",
     "SELECT 'a.b.c.d'::regclass",
     "SELECT 'pg_class'::regclass, 'nosuch'::regclass",
@@ -15123,6 +15197,9 @@ const SCALAR_SUBQUERIES: &[&str] = &[
     "SELECT * FROM ssa ORDER BY id",
     "DELETE FROM ssa WHERE a > (SELECT b FROM ssb WHERE ssb.id = ssa.id)",
     "SELECT * FROM ssa ORDER BY id",
+    "SELECT id FROM ssb ORDER BY (SELECT b FROM ssb WHERE id = 1), id DESC",
+    "SELECT id, (SELECT t FROM ssb WHERE id = 2) FROM ssb ORDER BY 2, 1 DESC",
+    "SELECT id FROM ssb ORDER BY (SELECT b FROM ssb WHERE id = 1) + id DESC",
 ];
 
 /// A scalar subquery's value of a type strata marks, where DataFusion's physical subquery has the
@@ -15172,6 +15249,7 @@ const SUBQUERY_MARKS: &[&str] = &[
     "SELECT 1 FROM ssm GROUP BY (SELECT t::json::text)",
     "SELECT DISTINCT (SELECT t::jsonb) FROM ssm",
     "SELECT id FROM ssm ORDER BY (SELECT j::text)",
+    "SELECT id FROM ssb ORDER BY (SELECT v FROM ssm WHERE id = 1), id DESC",
     "SELECT count(DISTINCT (SELECT t::json::text)) FROM ssm",
     "SELECT DISTINCT (SELECT ut::uuid FROM ssm LIMIT 1), (SELECT i::money FROM ssm LIMIT 1), \
      (SELECT t::varchar(1) FROM ssm LIMIT 1)",
@@ -15270,7 +15348,8 @@ async fn scalar_subqueries(ctx: &Ctx, report: &mut Report) -> Result<()> {
          value, NULL without any, ORDER BY with LIMIT and OFFSET, DISTINCT, GROUP BY without \
          aggregates, 21000 for more than \
          one row (uncorrelated too), numerics, intervals and jsonb, in SELECT, aggregates' \
-         arguments, WHERE, UPDATE's SET and DELETE's WHERE",
+         arguments, WHERE, UPDATE's SET and DELETE's WHERE; an uncorrelated one's ORDER BY \
+         keys before the query's own keep the sort",
         result,
     );
     let marks = async {
@@ -15291,7 +15370,8 @@ async fn scalar_subqueries(ctx: &Ctx, report: &mut Report) -> Result<()> {
          DISTINCT, GROUP BY and aggregates' arguments of a varchar(n), a char(n), a name, a \
          varchar(n)[], a cast to text of a json, an xml, a uuid and a varchar, and casts through \
          json, jsonb and uuid; under a cast, in a nested subquery's aggregate, a window's clauses \
-         and a derived table; pg_typeof of them; in a view, a prepared statement and UPDATE's SET",
+         and a derived table; pg_typeof of them; in a view, a prepared statement and UPDATE's SET; \
+         an ORDER BY key, the rows sorted by the keys after it",
         marks,
     );
     let values = async {
@@ -21538,6 +21618,20 @@ const RETURNING_DML: &[(&str, &[u8])] = &[
         "UPDATE rt SET (n, note) = (SELECT 100, 'sub') WHERE name = 'c' RETURNING n, note",
         b"",
     ),
+    // SET c = DEFAULT: the column's default, not a column named default.
+    (
+        "UPDATE rt SET n = DEFAULT, name = DEFAULT WHERE name = 'c' RETURNING name, n, note",
+        b"",
+    ),
+    (
+        "UPDATE rt SET (n, note) = (DEFAULT, 'dflt') WHERE name = 'd' RETURNING n, note",
+        b"",
+    ),
+    (
+        "UPDATE rc SET n = DEFAULT WHERE id = 2 RETURNING id, n",
+        b"",
+    ),
+    ("UPDATE rr SET v = DEFAULT WHERE id = 2 RETURNING *", b""),
     (
         "UPDATE rt AS x SET n = 0 WHERE x.id > 4 RETURNING x.id, x.n",
         b"",

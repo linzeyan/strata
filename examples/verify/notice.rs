@@ -26,11 +26,12 @@ async fn connect(dsn: &str) -> Result<(Client, Arc<Mutex<Vec<String>>>)> {
         while let Some(Ok(message)) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
             if let AsyncMessage::Notice(n) = message {
                 kept.lock().expect("notices").push(format!(
-                    "{} {} {} | {}",
+                    "{} {} {} | {} at {:?}",
                     n.severity(),
                     n.code().code(),
                     n.message(),
-                    n.detail().unwrap_or("")
+                    n.detail().unwrap_or(""),
+                    n.position()
                 ));
             }
         }
@@ -88,6 +89,9 @@ const LEAF_NOTICES: &[&str] = &[
     "SELECT k FROM lnq WHERE k = 1",
     "INSERT INTO lnq VALUES (4, ''::tsquery, '')",
     "COMMIT",
+    "BEGIN",
+    "SELECT k, ''::tsquery, 1 / (k - 1) FROM lnq WHERE k = 1",
+    "ROLLBACK",
     "SELECT k, q FROM lnq WHERE k = 4",
 ];
 
@@ -157,6 +161,23 @@ async fn leaf_notices(report: &mut Report) {
                 drained(&notices)
             ));
         }
+        // A block's read on the general path leaves what the leaves raised on the block's
+        // connections (D248 sends the fast path's alone); a fast-path read after it in the block
+        // raises none of that.
+        client.batch_execute("BEGIN").await?;
+        client
+            .simple_query("SELECT count(*) FROM lnm WHERE a > 0 AND t::tsquery IS NULL")
+            .await?;
+        drained(&notices);
+        let rows = client
+            .simple_query("SELECT b FROM lnm WHERE a = 1 AND b = 3")
+            .await?;
+        out.push(format!(
+            "after the general path: {} messages, {:?}",
+            rows.len(),
+            drained(&notices)
+        ));
+        client.batch_execute("ROLLBACK").await?;
         client.batch_execute("DROP TABLE lnq, lnm").await?;
         Ok(out)
     }

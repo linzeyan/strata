@@ -19,6 +19,7 @@ const ROWS: &[&str] = &[
 /// Of rowstore (`{t}` b1r) and columnstore (b1c) tables alike.
 const READS: &[&str] = &[
     "SELECT k, a @> NULL, NULL <@ a, a && NULL, a @> NULL::int[], NULL::int[] <@ a, a @> a, '{1}' <@ a FROM {t} ORDER BY k",
+    "SELECT k, a && a, a && '{1}', '{1}' && a FROM {t} ORDER BY k",
     "SELECT k FROM {t} WHERE k IS DISTINCT FROM 2 AND n > 1 ORDER BY k",
     "SELECT k, 1.5 = ANY(f), 2.5 = ANY(f), f || 2.5, 2.5 || f FROM {t} ORDER BY k",
     "SELECT k, f::int[], f::int8[], f::int2[] FROM {t} ORDER BY k",

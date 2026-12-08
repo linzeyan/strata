@@ -2716,6 +2716,7 @@ impl<S: ContextProvider> SqlToRel<'_, S> {
                         // (values.rs).
                         let assigned = values
                             && (crate::values::element_mark(target_field).is_some()
+                                || crate::values::reg_kind(target_field).is_some()
                                 || crate::values::is_network(target_field))
                             && source.schema().field(v).data_type()
                                 == target_field.data_type();
@@ -2746,6 +2747,7 @@ impl<S: ContextProvider> SqlToRel<'_, S> {
                                     .and_then(|e| crate::values::element_mark(&e))
                             })
                             .is_some()
+                            || crate::values::reg_kind(target_field).is_some()
                             || crate::values::is_network(target_field)
                             || crate::values::is_enum(target_field)
                             || crate::values::typed_list_element(target_field)
@@ -2966,7 +2968,8 @@ ON p.function_name = r.routine_name
 /// included, Postgres's assignment casts, which Arrow has not and strata plans (pgtypes.rs).
 /// To an oid, a `"char"` or a money column by the column's field, whose marks strata's casts read:
 /// an int4 to oid wraps, a text to `"char"` is its first byte (charin), an int4 to money is its
-/// dollars (int4_cash); Arrow's would refuse the first two and keep the int4 as cents.
+/// dollars (int4_cash); Arrow's would refuse the first two and keep the int4 as cents. To an oid
+/// alias type by its field too, whose input function reads a text.
 pub(crate) fn assignment_cast(
     expr: Expr,
     to: &FieldRef,
@@ -2982,7 +2985,15 @@ pub(crate) fn assignment_cast(
     };
     // An inet to a cidr column by inet_to_cidr, which zeroes its host bits (strata's casts).
     let mark = |f: &Field| f.metadata().get("strata.pg_type").cloned();
+    // An enum, or an enum[], to a string column by its output (enum_out), as Postgres's
+    // assignment cast through text: its value is the key and the label.
+    let enumerated = |f: &Field| {
+        mark(f).is_some_and(|m| m.trim_start_matches('"').starts_with("enum "))
+    };
     if (marked(to.as_ref()) && !marked(from.as_ref()))
+        || (enumerated(&from) && mark(to) != mark(&from))
+        || (crate::values::reg_kind(to).is_some()
+            && crate::values::reg_kind(to) != crate::values::reg_kind(&from))
         || (crate::values::is_network(to) && mark(to) != mark(&from))
         || (crate::values::is_composite(to) && mark(to) != mark(&from))
     {

@@ -12,14 +12,18 @@ use crate::enums::{Raw, copied_out, line, wait_flushed};
 use crate::roles::{answer, connect_noticed};
 
 const CLEANUP: &[&str] = &[
-    "DROP TABLE IF EXISTS vc_r, vc_c",
+    "DROP TABLE IF EXISTS vc_r, vc_c, vc_j",
     "DROP DOMAIN IF EXISTS vc_dp",
     "DROP TABLE IF EXISTS vc_w, vc_w2",
-    "DROP TYPE IF EXISTS vc_trio, vc_pair, vc_one, vc_wire",
+    "DROP TYPE IF EXISTS vc_trio, vc_pair, vc_p2, vc_one, vc_wire, vc_js",
 ];
 
 /// Where strata's columnstore table is declared so; Postgres's is a heap.
 const COLUMNSTORE: &str = "{columnstore}";
+
+/// A statement whose error's position is not compared: Postgres places a cast's 42846 at the
+/// cast, strata nowhere (design.md D254).
+const NO_POSITION: &str = "-- no position ";
 
 /// Strata waits here until vc_c's rows are in segments; Postgres goes on.
 const FLUSHED: &str = "-- vc_c flushed";
@@ -27,6 +31,7 @@ const FLUSHED: &str = "-- vc_c flushed";
 const SCRIPT: &[&str] = &[
     "CREATE TYPE vc_pair AS (a int, b text)",
     "CREATE TYPE vc_one AS (x numeric(6,2))",
+    "CREATE TYPE vc_p2 AS (c int, d text)",
     "CREATE TYPE vc_trio AS (p vc_pair, n numeric(5,2), t timestamp, u uuid, v varchar(3))",
     "SELECT typname, typtype, typcategory, typlen, typbyval, typalign, typstorage, \
      typinput::text, typoutput::text, typreceive::text, typsend::text \
@@ -57,6 +62,8 @@ const SCRIPT: &[&str] = &[
     "SELECT ROW('7', 'z')::vc_pair, CAST(ROW(3, 'w') AS vc_pair)",
     "SELECT ROW(ROW(1, 'x'), 2, NULL, NULL, 'ab')::vc_trio",
     "SELECT ROW(1, 'a')::vc_pair::text, ROW(1, 'a')::vc_pair::text || '!'",
+    "-- no position SELECT ROW(1)::vc_pair",
+    "-- no position SELECT ROW(1, 'a', 2)::vc_pair",
     "SELECT (x).a, (x).b FROM (SELECT '(4,d)'::vc_pair AS x) s",
     // IS NULL of a record: all of its fields; IS NOT NULL: none.
     "SELECT ROW(NULL, NULL) IS NULL, ROW(1, NULL) IS NULL, ROW(1, NULL) IS NOT NULL, \
@@ -111,7 +118,22 @@ const SCRIPT: &[&str] = &[
     "SELECT ROW(1, 2) = ROW(1, 2, 3)",
     "SELECT (1, 2) < (1, 2, 3)",
     "SELECT p = '(1,x)' FROM vc_c",
+    "SELECT '(1,x)'::vc_pair = ROW(1, 2)",
+    "SELECT ROW(1, 2) = '(1,x)'::vc_pair",
+    "SELECT '(1,x)'::vc_pair = ROW(1, 'x'::text), ROW(2, 'x'::text) > '(1,x)'::vc_pair",
+    "SELECT '(1,x)'::vc_pair = '(1,x)'::vc_p2, '(1,x)'::vc_pair < '(2,a)'::vc_p2",
+    "SELECT (1, 3) <= (1, 2), ROW(1, 3) >= ROW(1, 4), (1, 3) <= (1, NULL), (2, 1) >= (1, 5)",
     "INSERT INTO vc_r (id, p) VALUES (10, '(x,1)')",
+    // A composite of json, which has no `=`: the leaves find the aggregator's rows by its text.
+    "CREATE TYPE vc_js AS (a int, j json)",
+    "CREATE TABLE vc_j (id int, v vc_js)",
+    "INSERT INTO vc_j VALUES (1, ROW(1, '{\"a\":1}')), (2, ROW(2, '[1]')), (3, NULL)",
+    "UPDATE vc_j SET v = ROW((v).a + 10, (v).j) WHERE id = 1",
+    "UPDATE vc_j SET id = id + 1 WHERE (v).a = 2",
+    "DELETE FROM vc_j WHERE (v).j::text = '[1]'",
+    "SELECT * FROM vc_j ORDER BY id",
+    "DROP TABLE vc_j",
+    "DROP TYPE vc_js",
     // DROP TYPE while a column, a composite's attribute or a domain has it.
     "CREATE DOMAIN vc_dp AS vc_pair",
     "SELECT ROW(1, 'a')::vc_dp, ('(2,b)'::vc_dp).b",
@@ -142,8 +164,15 @@ async fn transcript(dsn: &str, strata: bool) -> Result<Vec<String>> {
             true => " WITH (storage = 'columnstore')",
             false => "",
         };
+        let (sql, placed) = match sql.strip_prefix(NO_POSITION) {
+            Some(sql) => (sql, false),
+            None => (sql, true),
+        };
         let sql = sql.replace(COLUMNSTORE, storage);
-        let answered = answer(&client, &notices, &sql).await;
+        let mut answered = answer(&client, &notices, &sql).await;
+        if !placed && let Some((unplaced, _)) = answered.rsplit_once(" | ") {
+            answered = unplaced.to_owned();
+        }
         out.push(format!("{}\n  {answered}", sql.replace(storage, "")));
     }
     for sql in CLEANUP {
@@ -284,11 +313,13 @@ async fn wire(dsn: &str) -> Result<Vec<String>> {
     let one_column = b"\0\0\0\x01\0\0\0\x17\0\0\0\x04\0\0\0\x07";
     let wrong_type = b"\0\0\0\x02\0\0\0\x19\0\0\0\x01x\0\0\0\x19\0\0\0\x03sev";
     let short = b"\0\0\0\x02\0\0\0\x17\0\0\0\x04\0\0";
+    let trailing = b"\0\0\0\x02\0\0\0\x17\0\0\0\x04\0\0\0\x07\0\0\0\x19\0\0\0\x03sevx";
     for (id, value) in [
         (7i32, &seven[..]),
         (8, &one_column[..]),
         (9, &wrong_type[..]),
         (10, &short[..]),
+        (11, &trailing[..]),
     ] {
         let inserted = client
             .execute(

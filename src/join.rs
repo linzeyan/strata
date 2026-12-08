@@ -70,7 +70,7 @@ impl OptimizerRule for JoinPushdown {
 /// A join tree as the leaves run it.
 enum Tree {
     Table {
-        table: DistributedTable,
+        table: Box<DistributedTable>,
         /// How the plan above the table names it: the table, or its alias.
         qualifier: TableReference,
         filters: Vec<Expr>,
@@ -134,7 +134,7 @@ impl Tree {
                     return None;
                 }
                 Some(Tree::Table {
-                    table: table.clone(),
+                    table: Box::new(table.clone()),
                     qualifier: scan.table_name.clone(),
                     filters: scan.filters.clone(),
                 })
@@ -508,7 +508,7 @@ fn pushdown(join: &Join) -> Result<Option<LogicalPlan>> {
         .iter()
         .filter_map(|t| match t {
             Tree::Table { table, filters, .. } if !table.def.reference() => {
-                Some((table.clone(), filters.clone()))
+                Some(((**table).clone(), filters.clone()))
             }
             _ => None,
         })
@@ -554,7 +554,7 @@ fn pushdown(join: &Join) -> Result<Option<LogicalPlan>> {
     };
 
     let joined = Arc::new(JoinedTable {
-        base: base.clone(),
+        base: (**base).clone(),
         pruning,
         others,
         views,
@@ -671,7 +671,7 @@ impl WorkerJoin {
                 format!(" WHERE {}", pushed.join(" AND "))
             };
             worker_tables.push(WorkerTable {
-                table: table.clone(),
+                table: (**table).clone(),
                 hot_sql: format!(
                     "SELECT {select} FROM {SCHEMA}.{}{where_clause}",
                     quote_ident(&table.def.name)

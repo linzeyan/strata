@@ -211,8 +211,14 @@ async fn ivfflat(ctx: &Ctx) -> Result<String> {
         );
         let all = searched()?;
         ensure!(all == segments, "{all} of {segments} segments searched");
-        exec(&agg, "SET ivfflat.probes = 1").await?;
         let count = |limit| format!("SELECT count(*) FROM ({}) n", nearest(limit));
+        // The index's `lists = 4`, not pgvector's default 100: four probes reach every row.
+        let every: usize = scalar(&agg, &count(3000)).await?.parse()?;
+        ensure!(
+            every == 3000,
+            "{every} rows of the nearest 3000 with ivfflat.probes = lists = 4"
+        );
+        exec(&agg, "SET ivfflat.probes = 1").await?;
         let some: usize = scalar(&agg, &count(3000)).await?.parse()?;
         ensure!(
             some < 3000 && searched()? == segments,
@@ -223,10 +229,9 @@ async fn ivfflat(ctx: &Ctx) -> Result<String> {
         ensure!(on == 3000, "{on} rows with ivfflat.iterative_scan");
         // With filters an iterative scan does not use the lists: the LIMIT is met among the rows
         // the filters keep.
-        let filtered = format!(
-            "SELECT v <-> '[50,40,30]' FROM (SELECT v FROM seg_vec WHERE k % 2 = 0 \
+        let filtered = "SELECT v <-> '[50,40,30]' FROM (SELECT v FROM seg_vec WHERE k % 2 = 0 \
              ORDER BY v <-> '[50,40,30]' LIMIT 10) s"
-        );
+            .to_string();
         let (strata, postgres) = (
             answered(&agg, &[filtered.as_str()], true).await,
             answered(&oracle, &[filtered.as_str()], true).await,

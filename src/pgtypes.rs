@@ -2703,7 +2703,24 @@ fn read_bound<S: Clone + Default>(
                 Own::Char => ScalarValue::Utf8(Some(char_in(&text()?))),
                 Own::Composite(oid) => {
                     let record = match binary {
-                        true => crate::composite::from_binary(oid, &[Some(raw.clone())], cx.xml())?,
+                        // Bytes left over are exec_bind_message's refusal, of the parameter.
+                        true => crate::composite::from_binary(oid, &[Some(raw.clone())], cx.xml())
+                            .map_err(|e| match e.downcast_ref::<Refusal>() {
+                                Some(r)
+                                    if r.code == "22P03"
+                                        && r.to_string() == "incorrect binary data format" =>
+                                {
+                                    Refusal::new(
+                                        "22P03",
+                                        format!(
+                                            "incorrect binary data format in bind parameter {}",
+                                            i + 1
+                                        ),
+                                    )
+                                    .into()
+                                }
+                                _ => e,
+                            })?,
                         false => {
                             let text: ArrayRef = Arc::new(StringArray::from(vec![text()?]));
                             crate::composite::from_text(&text, oid, false, cx)?
@@ -6287,14 +6304,29 @@ fn rewrite(e: Expr, schema: &DFSchema) -> DfResult<Transformed<Expr>> {
             true => InOut::CharInt.call(vec![inner.clone()]),
             false => InOut::CharOut.call(vec![inner.clone()]),
         }
-    } else if is_oid(field) && from.is_integer() && !is_oid(&from_field) {
+    } else if (is_oid(field)
+        || (crate::pgcatalog::reg_of(field).is_some()
+            && matches!(from, DataType::Int64 | DataType::UInt64)))
+        && from.is_integer()
+        && !is_oid(&from_field)
+    {
         // An integer literal that fits is an int4 (pg_int_literals, which runs after), whose
-        // bits an oid takes: `VALUES (5::oid), (-1)`.
+        // bits an oid takes: `VALUES (5::oid), (-1)`. An oid alias keeps the oid's bits in an
+        // Int32, 4294967295 as -1, which Arrow's cast of an int8 would refuse; an int2's and an
+        // int4's are its own.
         let int4 = match inner {
             Expr::Literal(ScalarValue::Int64(Some(n)), _) => i32::try_from(*n).ok().map(lit),
             _ => None,
         };
-        InOut::IntOid.call(vec![int4.unwrap_or_else(|| inner.clone())])
+        let oid = InOut::IntOid.call(vec![int4.unwrap_or_else(|| inner.clone())]);
+        if !is_oid(field) {
+            let bits = InOut::OidInt.call(vec![oid]);
+            return Ok(Transformed::yes(Expr::Cast(Cast::new_from_field(
+                Box::new(bits),
+                Arc::clone(field),
+            ))));
+        }
+        oid
     } else if is_oid(&from_field) && matches!(to, DataType::Int32) {
         InOut::OidInt.call(vec![inner.clone()])
     } else if is_binary(to) && is_text(from) {

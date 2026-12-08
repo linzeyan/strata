@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>strata — 說 Postgres 17 協定的分散式資料庫</title>
+<meta name="description" content="strata 依 shard key 把資料表分散到多個 Postgres 17 節點，columnstore 表的舊資料以 Parquet 存在 S3 相容儲存。用 psql 或任何 Postgres driver 連線。">
+<link rel="icon" href="../strata.svg" type="image/svg+xml">
+<link rel="alternate" hreflang="en" href="../">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,500..700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<a class="skip" href="#main">跳到內容</a>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="./"><img src="../strata.svg" alt="" width="32" height="32">strata</a>
+    <nav aria-label="網站">
+      <a href="#run">在本機執行</a>
+      <a class="hide-sm" href="#layers">功能</a>
+      <a class="hide-sm" href="#limits">限制</a>
+      <a href="https://github.com/linzeyan/strata">GitHub</a>
+      <a class="lang" href="../" hreflang="en" lang="en">English</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <div class="hero">
+      <div>
+        <p class="eyebrow">v0.1.0 · Linux amd64 與 arm64 · Docker image</p>
+        <h1>上層是 Postgres，底下是分區。</h1>
+        <p class="lede">strata 是說 Postgres 17 協定的分散式 SQL 資料庫。每張資料表依 shard key 分散到多個 Postgres 17 節點；columnstore 表的資料會移進 S3 相容 bucket 裡的 Parquet segment。</p>
+        <div class="install">
+          <code id="pull">docker pull ghcr.io/linzeyan/strata:0.1.0</code>
+          <button class="copy" type="button" data-copy="pull" data-label="複製" data-done-label="已複製">複製</button>
+        </div>
+        <p class="hero-links">
+          <a href="#run">在本機跑一個叢集</a>
+          <a href="https://github.com/linzeyan/strata/releases/tag/v0.1.0">下載 v0.1.0</a>
+        </p>
+      </div>
+
+      <div>
+        <ol class="column" aria-label="strata 的分層">
+          <li class="layer l-agg" style="--i:0">
+            <span class="depth">:5433</span>
+            <div class="bed"><span class="name">aggregator<small>說 Postgres 連線協定，規劃每個語句，把工作分給各個 leaf。</small></span><span class="shift" aria-hidden="true"></span></div>
+          </li>
+          <li class="layer l-leaf" style="--i:1">
+            <span class="depth">leaves</span>
+            <div class="bed"><span class="name">Postgres 17 leaf<small>每張表的分區都是一般的 heap 表，新寫入的資料一律先落在這裡。</small></span><span class="shift" aria-hidden="true"></span></div>
+          </li>
+          <li class="layer l-seg" style="--i:2">
+            <span class="depth">s3://</span>
+            <div class="bed"><span class="name">segment<small>columnstore 的資料寫成 Parquet，由每個 leaf 旁邊的 worker 讀取。</small></span><span class="shift" aria-hidden="true"></span></div>
+          </li>
+          <li class="layer l-meta" style="--i:3">
+            <span class="depth">meta</span>
+            <div class="bed"><span class="name">meta<small>一個 Postgres 17 節點，存 catalog 與分區對照表。</small></span><span class="shift" aria-hidden="true"></span></div>
+          </li>
+        </ol>
+        <p class="fault-note"><b>錯開的那一段，是正在搬移的分區。</b><code>REBALANCE PARTITIONS</code> 把它複製到另一個 leaf，期間照常寫入，只在切換的那一刻暫停。</p>
+      </div>
+    </div>
+
+    <figure class="session">
+      <figcaption><span>psql -h 127.0.0.1 -p 5433 -U postgres</span><span>strata 0.1.0</span></figcaption>
+<pre><code><span class="p">postgres=&gt;</span> <span class="k">CREATE TABLE</span> events (id bigint PRIMARY KEY, kind text) <span class="k">WITH</span> (shard_key = 'id');
+<span class="o">CREATE TABLE</span>
+<span class="p">postgres=&gt;</span> <span class="k">INSERT INTO</span> events <span class="k">SELECT</span> g, (ARRAY['view','click','buy'])[g % 3 + 1]
+<span class="p">postgres-&gt;</span>   <span class="k">FROM</span> generate_series(1, 1000) g;
+<span class="o">INSERT 0 1000</span>
+<span class="p">postgres=&gt;</span> <span class="k">SELECT</span> kind, count(*) <span class="k">FROM</span> events <span class="k">GROUP BY</span> kind <span class="k">ORDER BY</span> kind;
+<span class="o"> kind  | count
+-------+-------
+ buy   |   333
+ click |   334
+ view  |   333
+(3 rows)</span>
+<span class="p">postgres=&gt;</span> <span class="k">CREATE TABLE</span> history (id bigint NOT NULL, kind text)
+<span class="p">postgres-&gt;</span>   <span class="k">WITH</span> (shard_key = 'id', storage = 'columnstore');
+<span class="o">CREATE TABLE</span></code></pre>
+    </figure>
+
+    <section id="layers" aria-labelledby="layers-h">
+      <h2 id="layers-h">功能</h2>
+      <ul class="facts">
+        <li style="--c:var(--teal)"><h3>Postgres client 直接連</h3><p>psql、各語言的 driver 與 ORM 都透過 Postgres 連線協定連到 strata。型別、文字輸出、錯誤代碼與訊息都照 Postgres 17。</p></li>
+        <li style="--c:var(--ochre)"><h3>rowstore 與 columnstore</h3><p>每張表用 <code>storage = 'columnstore'</code> 選擇。寫入先進 heap，再由 flusher 搬進 Parquet segment。</p></li>
+        <li style="--c:var(--teal)"><h3>加 leaf 就能擴充</h3><p><code>ADD LEAF</code>、<code>REBALANCE PARTITIONS</code>、<code>SPLIT PARTITIONS</code>、<code>REMOVE LEAF</code> 都用 SQL 執行。跨 leaf 的交易以兩階段提交完成。</p></li>
+        <li style="--c:var(--rust)"><h3>還原得回來的備份</h3><p><code>BACKUP</code> 與 <code>RESTORE</code>、還原到 milestone 的時間點復原，leaf 與 meta 都有同步 standby。</p></li>
+        <li style="--c:var(--ochre)"><h3>向量與全文搜尋</h3><p>pgvector 的 <code>vector</code>，支援 top-k 下推與 ivfflat 索引；<code>tsvector</code> 全文搜尋；<code>jsonb</code>。</p></li>
+      </ul>
+    </section>
+
+    <section id="run" aria-labelledby="run-h">
+      <h2 id="run-h">在本機執行</h2>
+      <ol class="steps">
+        <li>
+          <p>用 repo 裡的 compose 檔啟動 meta、兩個 leaf 與 RustFS（S3 相容儲存）。</p>
+<pre class="cmd"><code>git clone https://github.com/linzeyan/strata.git &amp;&amp; cd strata
+docker compose -p strata up -d --wait meta leaf1 leaf2 rustfs</code></pre>
+        </li>
+        <li>
+          <p>建立 segment 用的 bucket，沒有它 strata 不會啟動。</p>
+<pre class="cmd"><code>curl -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" \
+  --user strata-access:strata-secret http://127.0.0.1:5490/strata</code></pre>
+        </li>
+        <li>
+          <p>在同一個網路上啟動 aggregator。</p>
+<pre class="cmd"><code>docker run -d --name strata --network strata_default -p 127.0.0.1:5433:5433 \
+  -e STRATA_META="host=meta user=postgres" \
+  -e STRATA_LEAVES="host=leaf1 user=postgres,host=leaf2 user=postgres" \
+  -e STRATA_S3_ENDPOINT=http://rustfs:9000 -e STRATA_S3_BUCKET=strata \
+  -e STRATA_S3_ACCESS_KEY=strata-access -e STRATA_S3_SECRET_KEY=strata-secret \
+  ghcr.io/linzeyan/strata:0.1.0</code></pre>
+        </li>
+        <li>
+          <p>用任何 Postgres client 連線。</p>
+<pre class="cmd"><code>psql -h 127.0.0.1 -p 5433 -U postgres</code></pre>
+        </li>
+      </ol>
+      <p class="note">compose 檔把所有 port 綁在 127.0.0.1、使用 trust 認證，只適合試用，不適合正式環境。release 另有各架構的執行檔（<code>strata-0.1.0-linux-amd64.tar.gz</code>、<code>…-arm64.tar.gz</code>），讀同樣的 <code>STRATA_*</code> 環境變數；<code>strata worker</code> 是跑在 leaf 旁邊的 segment 讀取程式。</p>
+    </section>
+
+    <section id="limits" aria-labelledby="limits-h">
+      <h2 id="limits-h">限制</h2>
+      <ul class="limits">
+        <li>交易一律是 <code>REPEATABLE READ</code>。<code>READ COMMITTED</code> 會被拒絕，連線時設定它的 connection pool 要拿掉這個設定。</li>
+        <li>strata 沒有實作的設定（例如 <code>search_path</code>）是固定的，設成其他值會回 <code>0A000</code>，訊息列出 strata 接受的值。</li>
+        <li>leaf 需要 <code>max_prepared_transactions</code> 大於 0、<code>wal_level = logical</code>，供兩階段提交與搬移分區使用。</li>
+        <li>columnstore 表的 shard key 必須是 <code>NOT NULL</code>。</li>
+        <li>預先編好的版本只有 Linux 的 amd64 與 arm64。</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <a href="https://github.com/linzeyan/strata">github.com/linzeyan/strata</a> · <a href="https://github.com/linzeyan/strata/releases">Releases</a> · <a href="../" hreflang="en" lang="en">English</a>
+  </footer>
+</div>
+<script>
+document.querySelectorAll(".copy").forEach(function (b) {
+  b.addEventListener("click", function () {
+    var text = document.getElementById(b.dataset.copy).textContent;
+    navigator.clipboard.writeText(text).then(function () {
+      b.dataset.done = "";
+      b.textContent = b.dataset.doneLabel || "Copied";
+      setTimeout(function () { delete b.dataset.done; b.textContent = b.dataset.label || "Copy"; }, 1600);
+    });
+  });
+});
+</script>
+</body>
+</html>

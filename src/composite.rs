@@ -198,7 +198,9 @@ pub async fn create(
     for (row, leaf_type) in rows.iter().zip(&leaf_types) {
         let (attnum, attname, typname): (i16, String, String) =
             (row.get(0), row.get(1), row.get(2));
+        // An alias type's: the leaves' would name their catalog's objects (PgType::Reg).
         let ty = PgType::from_typname(&typname)
+            .filter(|ty| !matches!(ty, PgType::Reg(_)))
             .ok_or_else(|| PgType::unsupported(&attname, &typname))?;
         // The leaves hold an enum's keys, which a record's text would carry where its labels
         // are read (enums.rs).
@@ -239,10 +241,8 @@ pub fn split(text: &str, n: usize) -> Result<Vec<Option<String>>, Refusal> {
     }
     let mut fields = Vec::with_capacity(n);
     for i in 0..n {
-        if i > 0 {
-            if chars.next_if_eq(&',').is_none() {
-                return Err(malformed(text, "Too few columns."));
-            }
+        if i > 0 && chars.next_if_eq(&',').is_none() {
+            return Err(malformed(text, "Too few columns."));
         }
         if matches!(chars.peek(), Some(',' | ')')) {
             fields.push(None);

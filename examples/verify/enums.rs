@@ -21,8 +21,9 @@ use crate::roles::{answer, connect_noticed};
 const CLEANUP: &[&str] = &[
     "DROP OWNED BY ve_user",
     "DROP ROLE IF EXISTS ve_user",
-    "DROP TABLE IF EXISTS ve_r, ve_c, ve_j, ve_k, ve_bad, ve_u, ve_w, ve_w2",
-    "DROP TYPE IF EXISTS ve_mood, ve_other, ve_feel, ve_empty, ve_fresh",
+    "DROP TABLE IF EXISTS ve_r, ve_c, ve_j, ve_k, ve_bad, ve_u, ve_w, ve_w2, ve_a, ve_pairs, ve_t, ve_tc",
+    "DROP DOMAIN IF EXISTS ve_txt",
+    "DROP TYPE IF EXISTS ve_pair, ve_mood, ve_other, ve_feel, ve_empty, ve_fresh",
 ];
 
 /// Where strata's columnstore table is declared so; Postgres's is a heap.
@@ -126,6 +127,52 @@ const SCRIPT: &[&str] = &[
     "INSERT INTO ve_r (id, m) SELECT 6, 'ok'::text",
     "INSERT INTO ve_r (id, m) SELECT 6, o FROM ve_r WHERE id = 1",
     "INSERT INTO ve_r (id, m, o) SELECT 6, m, o FROM ve_r WHERE id = 3",
+    // Neither way between an enum and a type of no category, a composite.
+    "CREATE TYPE ve_pair AS (a int, b text)",
+    "CREATE TABLE ve_pairs (id int PRIMARY KEY, p ve_pair)",
+    "INSERT INTO ve_pairs VALUES (1, ROW(1, 'ok'))",
+    "INSERT INTO ve_r (id, m) SELECT 6, p FROM ve_pairs",
+    "INSERT INTO ve_pairs SELECT id, m FROM ve_r",
+    "DROP TABLE ve_pairs",
+    "DROP TYPE ve_pair",
+    // To a string column, an enum's label (enum_out), not the key strata holds beside it: SET,
+    // INSERT … SELECT and VALUES, rowstore and columnstore, enum[] to text[] and varchar[].
+    "CREATE DOMAIN ve_txt AS text",
+    "CREATE TABLE ve_t (id int PRIMARY KEY, m ve_mood DEFAULT 'happy', a ve_mood[], t text, \
+     v varchar(10), d ve_txt, b bpchar(6), n name, ta text[], va varchar[])",
+    "CREATE TABLE ve_tc (id int PRIMARY KEY, m ve_mood DEFAULT 'happy', a ve_mood[], t text, \
+     v varchar(10), d ve_txt, b bpchar(6), n name, ta text[], va varchar[]){columnstore}",
+    "INSERT INTO ve_t (id, m, a) VALUES (1, 'ok', '{sad,happy}'), (2, 'happy', '{ok}'), \
+     (3, NULL, NULL)",
+    "INSERT INTO ve_tc SELECT * FROM ve_t",
+    "UPDATE ve_t SET t = m, v = m, d = m, b = m, n = m, ta = a, va = a WHERE id = 1 \
+     RETURNING id, t, v, d, b, n, ta, va",
+    "UPDATE ve_tc SET t = m, v = m, d = m, b = m, n = m, ta = a, va = a WHERE id = 1 \
+     RETURNING id, t, v, d, b, n, ta, va",
+    "UPDATE ve_t SET t = m, v = m, d = m, b = m, n = m, ta = a, va = a WHERE id > 1",
+    "UPDATE ve_tc SET t = m, v = m, d = m, b = m, n = m, ta = a, va = a WHERE id > 1",
+    "INSERT INTO ve_t (id, t, v, d, b, n, ta, va) SELECT id + 10, m, m, m, m, m, a, a FROM ve_t",
+    "INSERT INTO ve_tc (id, t, v, d, b, n, ta, va) SELECT id + 10, m, m, m, m, m, a, a \
+     FROM ve_tc",
+    "INSERT INTO ve_t (id, t, ta) VALUES (20, 'ok'::ve_mood, ARRAY['ok'::ve_mood]), \
+     (21, (SELECT m FROM ve_t WHERE id = 1), NULL)",
+    "INSERT INTO ve_tc (id, t, ta) VALUES (20, 'ok'::ve_mood, ARRAY['ok'::ve_mood])",
+    "SELECT id, t, v, d, b, n, ta, va, t = 'ok', length(t), length(v) FROM ve_t ORDER BY id",
+    "SELECT id, t, v, d, b, n, ta, va, t = 'ok', length(t), length(v) FROM ve_tc ORDER BY id",
+    // A string column cast to the enum in SET, by enum_in on the aggregator.
+    "UPDATE ve_t SET m = t::ve_mood, a = ta::ve_mood[] WHERE id = 12",
+    "UPDATE ve_t SET m = CAST(v AS ve_mood) WHERE id = 11",
+    "UPDATE ve_tc SET m = t::ve_mood WHERE id = 11",
+    "UPDATE ve_t SET m = 'nope'::text::ve_mood WHERE id = 11",
+    "INSERT INTO ve_t (id, m) SELECT 30, t::ve_mood FROM ve_t WHERE id = 11",
+    // SET … = DEFAULT, the column's.
+    "UPDATE ve_t SET m = DEFAULT, t = DEFAULT WHERE id = 1",
+    "UPDATE ve_tc SET m = DEFAULT, t = DEFAULT WHERE id = 1",
+    "UPDATE ve_t SET (m, v) = (DEFAULT, 'z') WHERE id = 2",
+    "SELECT id, m, a, t, v FROM ve_t ORDER BY id",
+    "SELECT id, m, a, t, v FROM ve_tc ORDER BY id",
+    "DROP TABLE ve_t, ve_tc",
+    "DROP DOMAIN ve_txt",
     "INSERT INTO ve_r VALUES (1, 'sad') ON CONFLICT (id) DO UPDATE SET m = EXCLUDED.m \
      RETURNING id, m",
     "PREPARE ve_p(ve_mood) AS SELECT id FROM ve_r WHERE m = $1 ORDER BY id",
@@ -365,6 +412,15 @@ async fn strata_only() -> Result<String> {
         segment_rows == "10",
         "ve_c's happy rows in segments: {segment_rows}"
     );
+    // Parsed with its literals (the extended protocol), the partial aggregate reads the segments'
+    // rows by the filter's keys; as text, the plan cache's placeholders keep it on the aggregator.
+    for (sql, want) in [
+        ("SELECT count(*) FROM ve_c WHERE m = 'ok'", 10),
+        ("SELECT count(*) FROM ve_c WHERE m >= 'ok'", 20),
+    ] {
+        let got: i64 = agg.query_one(sql, &[]).await?.get(0);
+        ensure!(got == want, "{sql}: {got} rows in segments, want {want}");
+    }
     // Comparisons, GROUP BY and ORDER BY of m run on the leaves, with the values' keys.
     let (sad, happy) = (&keys[0], &keys[2]);
     for (sql, pushed) in [
@@ -393,10 +449,22 @@ async fn strata_only() -> Result<String> {
             "{sql}: the leaves are not sent {pushed:?}:\n{plan}"
         );
     }
+    exec(
+        &agg,
+        "CREATE TABLE ve_a (id int PRIMARY KEY, a ve_mood[], t text[]); \
+         INSERT INTO ve_a VALUES (1, '{ok}', '{sad}')",
+    )
+    .await?;
     let mut refusals = 0;
     for (sql, code) in [
         (
             "INSERT INTO ve_r VALUES (1, 'ok') ON CONFLICT (id) DO UPDATE SET m = 'happy'",
+            "0A000",
+        ),
+        // Postgres changes an array of an enum to text[] and back; strata refuses both (D251).
+        ("ALTER TABLE ve_a ALTER COLUMN a TYPE text[]", "0A000"),
+        (
+            "ALTER TABLE ve_a ALTER COLUMN t TYPE ve_mood[] USING t::ve_mood[]",
             "0A000",
         ),
         (

@@ -1173,6 +1173,7 @@ async fn run() -> Result<()> {
         .with_analyzer_rules(numeric::analyzer_rules())
         .with_analyzer_rule(Arc::new(RoundIntCasts))
         .with_analyzer_rule(Arc::new(timezone::SessionTimeZone))
+        .with_physical_optimizer_rules(sorts::SubqueryOrder::with_default_rules())
         // Before the pushdown: the filters it moves into a PartialAggregate are out of
         // reach of later rules.
         .with_optimizer_rule(Arc::new(NormalizeFloatLiterals))

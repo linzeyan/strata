@@ -31,7 +31,7 @@ use tokio_postgres::types::{IsNull, ToSql};
 
 use crate::conversion::{Client, Conversion, invalid_utf8};
 use crate::server::{Point, Refusal};
-use crate::types::{Column, Element, PgType, column_from_binary, numeric_text};
+use crate::types::{Column, Element, PgType, column_from_binary};
 
 /// A batch handed to the INSERT plan holds at most this many rows or bytes of text: little next to
 /// the 16 MiB an INSERT buffers before writing (table.rs), enough to keep the casts cheap.
@@ -1214,7 +1214,16 @@ impl Decoder {
         // marks: the INSERT's cast by the column's field (pgtypes::cast_by_field) reads an
         // unmarked text as charin would, a "char"'s byte of 0x80 or more by the first byte of its
         // UTF-8.
-        let mut fields: Vec<Field> = columns.iter().map(|c| c.ty.field(&c.name, true)).collect();
+        // A regclass's text as it is: only the INSERT's async lookup reads a relation's name
+        // (server.rs copy_in).
+        let mut fields: Vec<Field> = (columns.iter())
+            .map(|c| match c.ty {
+                PgType::Reg(crate::types::Reg::Class) if !binary => {
+                    Field::new(&c.name, DataType::Utf8, true)
+                }
+                ty => ty.field(&c.name, true),
+            })
+            .collect();
         let marks = match options.default {
             Some(_) => columns.iter().map(|_| BooleanBuilder::new()).collect(),
             None => Vec::new(),
@@ -2210,31 +2219,26 @@ impl Decoder {
     fn convert(&self, c: usize, text: &ArrayRef, safe: bool) -> Result<ArrayRef> {
         let ty = self.columns[c].ty;
         let text = match ty {
-            PgType::Numeric { .. } => {
-                let read: StringArray = (text.as_string::<i32>().iter())
-                    .map(|v| v.map(numeric_text))
-                    .collect();
+            PgType::Numeric { precision, scale } => {
+                let typmod = Some((precision.into(), scale.into()));
+                let read = (text.as_string::<i32>().iter())
+                    .map(
+                        |v| match v.map(|v| crate::numeric::canonical(v, typmod)).transpose() {
+                            Err(_) if safe => Ok(None),
+                            read => read,
+                        },
+                    )
+                    .collect::<Result<StringArray, Refusal>>()?;
                 Arc::new(read) as ArrayRef
             }
             _ => text.clone(),
         };
         // Before the cast, as bit_in checks the length before the digits.
         let text = checked(ty, text, safe)?;
-        let typed = match crate::types::cast_text(&text, ty, safe, &self.context) {
-            // A number too wide for numeric(p,s), in Postgres's words: Arrow's name its limit.
-            Err(_)
-                if let PgType::Numeric { precision, scale } = ty
-                    && let [Some(value)] =
-                        &text.as_string::<i32>().iter().collect::<Vec<_>>()[..]
-                    && value.trim().parse::<rust_decimal::Decimal>().is_ok() =>
-            {
-                bail!(crate::numeric::field_overflow(
-                    precision.into(),
-                    scale.into()
-                ))
-            }
-            typed => typed?,
-        };
+        if ty == PgType::Reg(crate::types::Reg::Class) {
+            return Ok(text);
+        }
+        let typed = crate::types::cast_text(&text, ty, safe, &self.context)?;
         checked_elements(ty, typed, safe)
     }
 

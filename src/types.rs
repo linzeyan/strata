@@ -159,6 +159,64 @@ pub enum PgType {
     /// Arrow Lists of the element's type (multidim.rs). Postgres's array type holds any
     /// dimensions in a column; strata's column holds its own.
     Array(Element, u8),
+    /// An oid alias type: the oid as Int32 marked as a `::regclass` cast's value is
+    /// (pg.oid_alias, pg.reg_type), so that names are read and printed by strata's catalog
+    /// (relations.rs reg_names, RegText). The leaves hold the oid in a domain over oid
+    /// (cluster.rs LEAF_SCHEMA): their own regclass would name their catalog's objects.
+    Reg(Reg),
+}
+
+/// The oid alias types a column can have: those whose names strata reads and prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reg {
+    Class,
+    Type,
+    Proc,
+    Namespace,
+    Role,
+    Config,
+    Dictionary,
+}
+
+impl Reg {
+    pub const ALL: [Self; 7] = [
+        Self::Class,
+        Self::Type,
+        Self::Proc,
+        Self::Namespace,
+        Self::Role,
+        Self::Config,
+        Self::Dictionary,
+    ];
+
+    /// The type's name, pg_type's typname and the leaves' domain's.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Class => "regclass",
+            Self::Type => "regtype",
+            Self::Proc => "regproc",
+            Self::Namespace => "regnamespace",
+            Self::Role => "regrole",
+            Self::Config => "regconfig",
+            Self::Dictionary => "regdictionary",
+        }
+    }
+
+    pub fn of(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.name() == name)
+    }
+
+    pub fn pg_type(self) -> Type {
+        match self {
+            Self::Class => Type::REGCLASS,
+            Self::Type => Type::REGTYPE,
+            Self::Proc => Type::REGPROC,
+            Self::Namespace => Type::REGNAMESPACE,
+            Self::Role => Type::REGROLE,
+            Self::Config => Type::REGCONFIG,
+            Self::Dictionary => Type::REGDICTIONARY,
+        }
+    }
 }
 
 /// The element types of the arrays strata stores. real's list is marked on its item: an unmarked
@@ -486,6 +544,7 @@ impl PgType {
             "cidr" => Self::Cidr,
             "tsvector" => Self::Tsvector,
             "tsquery" => Self::Tsquery,
+            name if let Some(reg) = Reg::of(name) => Self::Reg(reg),
             name if let Some(sub) = crate::range::Sub::of(name) => Self::Range(sub),
             // pg_type's typname, and format_type's (and name's) quoted one.
             "char" | "\"char\"" => Self::Char,
@@ -536,6 +595,7 @@ impl PgType {
             Self::Tsvector => "tsvector",
             Self::Tsquery => "tsquery",
             Self::Range(sub) => sub.name(),
+            Self::Reg(reg) => reg.name(),
             // Quoted, as Postgres reads it: `char` is character(1).
             Self::Char => "\"char\"",
             Self::Numeric { precision, scale } => return format!("numeric({precision},{scale})"),
@@ -658,7 +718,7 @@ impl PgType {
     pub fn arrow(self) -> DataType {
         match self {
             Self::Int2 => DataType::Int16,
-            Self::Int4 => DataType::Int32,
+            Self::Int4 | Self::Reg(_) => DataType::Int32,
             Self::Int8 | Self::Money | Self::Timetz => DataType::Int64,
             Self::Float4 => DataType::Float32,
             Self::Float8 => DataType::Float64,
@@ -733,7 +793,8 @@ impl PgType {
             Self::Json => Type::JSON,
             Self::Jsonpath => Type::JSONPATH,
             Self::Bytea => Type::BYTEA,
-            Self::Oid => Type::OID,
+            // The leaves' domain over oid, and a client's binary value of the type.
+            Self::Oid | Self::Reg(_) => Type::OID,
             Self::Char => Type::CHAR,
             Self::Macaddr => Type::MACADDR,
             Self::Macaddr8 => Type::MACADDR8,
@@ -802,6 +863,13 @@ impl PgType {
             Self::Jsonb => field.with_metadata(datafusion_functions_json::json_field_metadata()),
             // The catalog's mark, which clients are told `"char"` by (pgcatalog::wire_type).
             Self::Char => crate::pgcatalog::char_field(name).with_nullable(nullable),
+            Self::Reg(reg) => {
+                use datafusion_pg_catalog::pg_catalog::oid_field::{OID_ALIAS_KEY, REG_TYPE_KEY};
+                field.with_metadata(HashMap::from([
+                    (OID_ALIAS_KEY.to_owned(), reg.name().to_owned()),
+                    (REG_TYPE_KEY.to_owned(), reg.name().to_owned()),
+                ]))
+            }
             ty => crate::pgtypes::mark(field, ty),
         }
     }
@@ -812,7 +880,8 @@ impl PgType {
     /// without its declaration); arrays, whose functions DataFusion names otherwise; numeric's
     /// text, which strata computes with functions the leaves lack (numeric.rs); the geometric
     /// types, whose operators strata computes (geo.rs), not DataFusion's on their text; an enum,
-    /// whose leaves and segments hold its keys, and DataFusion `key label` (enums.rs).
+    /// whose leaves and segments hold its keys, and DataFusion `key label` (enums.rs); an oid
+    /// alias type, whose names are strata's catalog's.
     pub fn aggregator_only(self) -> bool {
         matches!(
             self,
@@ -825,6 +894,7 @@ impl PgType {
                 | Self::Geo(_)
                 | Self::Array(..)
                 | Self::NumericText { .. }
+                | Self::Reg(_)
         )
     }
 
@@ -1137,6 +1207,31 @@ pub fn cast_text(
                     },
                 )
                 .collect::<Result<Int64Array, _>>()?;
+            return Ok(Arc::new(values));
+        }
+        // The type's input function by strata's catalog; a relation's name only the async
+        // lookup reads (copy.rs leaves it to the INSERT), so here a regclass is its oid's digits.
+        PgType::Reg(reg) => {
+            let text = cast(text, &DataType::Utf8)?;
+            let values = (text.as_string::<i32>().iter())
+                .map(|v| {
+                    let Some(v) = v else { return Ok(None) };
+                    // Each of the input functions reads `-` as InvalidOid.
+                    if v == "-" {
+                        return Ok(Some(0));
+                    }
+                    match crate::pgcatalog::element_oid(reg.name(), v) {
+                        Some(Ok(oid)) => Ok(Some(oid as i32)),
+                        Some(Err(_)) if safe => Ok(None),
+                        Some(Err(refusal)) => Err(refusal),
+                        None if safe => Ok(None),
+                        None => Err(Refusal::new(
+                            "42P01",
+                            format!("relation \"{v}\" does not exist"),
+                        )),
+                    }
+                })
+                .collect::<Result<Int32Array, _>>()?;
             return Ok(Arc::new(values));
         }
         // charin, which reads every text: `\ooo`'s byte, else the first.
@@ -1688,6 +1783,12 @@ fn column_from_rows(ty: PgType, rows: &[Row], i: usize) -> Result<ArrayRef> {
         )),
         PgType::Bytea => Arc::new(BinaryArray::from(values::<&[u8]>(rows, i)?)),
         PgType::Oid => Arc::new(UInt32Array::from(values::<u32>(rows, i)?)),
+        // The oid's bits, as a `::regclass` cast holds it (D195).
+        PgType::Reg(_) => Arc::new(Int32Array::from_iter(
+            values::<u32>(rows, i)?
+                .into_iter()
+                .map(|v| v.map(|v| v as i32)),
+        )),
         PgType::Money => Arc::new(Int64Array::from_iter(
             values::<crate::money::Cents>(rows, i)?
                 .into_iter()
@@ -1750,7 +1851,7 @@ pub fn column_from_binary(
         let size = match ty {
             PgType::Bool | PgType::Char => Some(1),
             PgType::Int2 => Some(2),
-            PgType::Int4 | PgType::Float4 | PgType::Date | PgType::Oid => Some(4),
+            PgType::Int4 | PgType::Float4 | PgType::Date | PgType::Oid | PgType::Reg(_) => Some(4),
             PgType::Int8
             | PgType::Money
             | PgType::Float8
@@ -1929,6 +2030,11 @@ pub fn column_from_binary(
         }
         PgType::Bytea => Arc::new(BinaryArray::from(decode::<&[u8]>(ty, values)?)),
         PgType::Oid => Arc::new(UInt32Array::from(decode::<u32>(ty, values)?)),
+        PgType::Reg(_) => Arc::new(Int32Array::from_iter(
+            decode::<u32>(ty, values)?
+                .into_iter()
+                .map(|v| v.map(|v| v as i32)),
+        )),
         PgType::Money => Arc::new(Int64Array::from_iter(
             decode::<crate::money::Cents>(ty, values)?
                 .into_iter()
@@ -2046,6 +2152,7 @@ impl CellColumn {
             PgType::NumericText { .. } => Self::NumericText(array.as_string::<i32>().clone()),
             PgType::Bytea => Self::Bytea(array.as_binary::<i32>().clone()),
             PgType::Oid => Self::Oid(array.as_primitive::<UInt32Type>().clone()),
+            PgType::Reg(_) => Self::Oid((array.as_primitive::<Int32Type>()).unary(|v| v as u32)),
             PgType::Money => Self::Money(array.as_primitive::<Int64Type>().clone()),
             PgType::Timetz => Self::Timetz(array.as_primitive::<Int64Type>().clone()),
             PgType::Char => Self::Char(array.as_string::<i32>().clone()),

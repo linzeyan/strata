@@ -82,6 +82,15 @@ async fn side_by_side(ctx: &Ctx) -> Result<String> {
         });
         tokio::time::sleep(Duration::from_secs(1)).await;
         let waited = !waiting.is_finished();
+        // The partition order it now waits in is a lock of its own, not the segment lock the
+        // writers of a columnstore table share (storage::lock_segments_shared).
+        let leaf = connect(&first_leaf()?).await?;
+        let segment_lock: bool = (leaf.query_one(
+            "SELECT pg_try_advisory_xact_lock_shared(hashtext('w_side'), 0)",
+            &[],
+        ))
+        .await?
+        .get(0);
         let other = connect(&aggregator()?).await?;
         let started = Instant::now();
         let update = tokio::time::timeout(
@@ -100,6 +109,10 @@ async fn side_by_side(ctx: &Ctx) -> Result<String> {
         holder.batch_execute("COMMIT").await?;
         let first = tokio::time::timeout(BOUND, waiting).await???;
         ensure!(waited, "the UPDATE of the held rows did not wait for them");
+        ensure!(
+            segment_lock,
+            "the UPDATE waiting in partition order holds partition 0's segment lock"
+        );
         ensure!(
             matches!(update, Ok(Ok(1000))),
             "the UPDATE of other rows: {update:?} after {update_took:?}"
@@ -573,6 +586,18 @@ async fn streamed(ctx: &Ctx) -> Result<String> {
             ensure!(
                 with.contains("columnstore") || grew[1] < grew[0] + BIG_RSS_MB,
                 "{detail}"
+            );
+            // BIG_ROWS rows of 800 bytes are several parts of crate::table::APPLY_PART: staged.
+            let log = ctx.out.join(format!("writes-{table}-false-aggregator.log"));
+            let text = std::fs::read_to_string(&log)?;
+            let marker = format!(" apply table={table} ");
+            let staged = (text.lines())
+                .filter(|l| l.contains(&marker) && l.contains("staged=true"))
+                .count();
+            ensure!(
+                staged > 0,
+                "{table}: no statement staged its rows in parts ({})",
+                log.display()
             );
             details.push(detail);
         }
