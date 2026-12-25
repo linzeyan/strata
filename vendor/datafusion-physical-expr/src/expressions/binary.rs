@@ -31,7 +31,7 @@ use arrow::compute::{SlicesIterator, cast, filter_record_batch};
 use arrow::datatypes::*;
 use arrow::error::ArrowError;
 use datafusion_common::cast::as_boolean_array;
-use datafusion_common::{Result, ScalarValue, internal_err, not_impl_err};
+use datafusion_common::{Result, ScalarValue, exec_err, internal_err, not_impl_err};
 
 use datafusion_expr::binary::BinaryTypeCoercer;
 use datafusion_expr::interval_arithmetic::{Interval, apply_operator};
@@ -1005,6 +1005,18 @@ fn pre_selection_scatter(
 }
 
 fn concat_elements(left: &ArrayRef, right: &ArrayRef) -> Result<ArrayRef> {
+    // strata: Arrow's kernel panics past what an i32 offset reaches.
+    if let (Some(left), Some(right)) =
+        (left.as_string_opt::<i32>(), right.as_string_opt::<i32>())
+    {
+        let bytes = |s: &StringArray| {
+            let offsets = s.value_offsets();
+            (offsets[s.len()] - offsets[0]) as usize
+        };
+        if bytes(left) + bytes(right) > i32::MAX as usize {
+            return exec_err!("byte array offset overflow");
+        }
+    }
     Ok(match left.data_type() {
         DataType::Utf8 => Arc::new(concat_elements_utf8(
             left.as_string::<i32>(),

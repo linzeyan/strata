@@ -80,6 +80,12 @@ pub enum Num {
     Fin(BigInt, u32),
 }
 
+/// The digits numeric's format holds before the point (NUMERIC_WEIGHT_MAX) and after it
+/// (NUMERIC_DSCALE_MAX).
+const WHOLE_MAX: i64 = 131_072;
+const DSCALE_MAX: i64 = 16_383;
+const TOO_LONG: &str = "value overflows numeric format";
+
 fn pow10(n: u32) -> BigInt {
     BigInt::from(10).pow(n)
 }
@@ -145,6 +151,16 @@ impl Num {
     /// numeric_in: decimal digits with a point and an exponent, or an integer in hex, octal or
     /// binary (Postgres 16), `_` between digits, blanks around; NaN and Infinity in any case.
     pub fn parse(text: &str) -> Result<Num, Refusal> {
+        Self::parse_within(text, true)
+    }
+
+    /// `parse` of a sum or a square on its way to a result, which Postgres does not hold to
+    /// numeric's format until it is one.
+    pub fn parse_state(text: &str) -> Result<Num, Refusal> {
+        Self::parse_within(text, false)
+    }
+
+    fn parse_within(text: &str, limited: bool) -> Result<Num, Refusal> {
         let s = text.trim_matches(|c: char| c.is_ascii_whitespace());
         let (negative, body) = match s.as_bytes().first() {
             Some(b'-') => (true, &s[1..]),
@@ -166,7 +182,7 @@ impl Num {
         };
         if let Some(radix) = radix {
             let int = parse_digits(&body[2..], radix).ok_or_else(|| invalid(text))?;
-            return Ok(Num::Fin(if negative { -int } else { int }, 0));
+            return Num::Fin(if negative { -int } else { int }, 0).stored();
         }
         let (mantissa, exponent) = match lower.find('e') {
             Some(at) => {
@@ -191,6 +207,23 @@ impl Num {
         if whole.is_empty() && fraction.is_empty() {
             return Err(invalid(text));
         }
+        // Refused by its length, before its digits are made a number of.
+        if limited {
+            let count = |digits: &str| digits.bytes().filter(|&b| b != b'_').count() as i64;
+            let places = count(fraction) - exponent;
+            let zero = |b: u8| b == b'0' || b == b'_';
+            let before = count(whole.trim_start_matches(['0', '_']));
+            let nonzero = !whole.bytes().chain(fraction.bytes()).all(zero);
+            let digits = whole
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|b| b == b'_' || b.is_ascii_digit());
+            if digits
+                && (places > DSCALE_MAX || before + exponent > WHOLE_MAX && nonzero && before > 0)
+            {
+                return Err(overflow(TOO_LONG));
+            }
+        }
         let whole_int = match whole {
             "" => Some(BigInt::zero()),
             w => parse_digits(w, 10),
@@ -211,11 +244,27 @@ impl Num {
         }
         // Digits after the point once the exponent moves it.
         let scale = places - exponent;
-        Ok(if scale >= 0 {
+        let num = if scale >= 0 {
             Num::Fin(int, scale as u32)
+        } else if int.is_zero() {
+            Num::Fin(int, 0)
         } else {
             Num::Fin(int * pow10((-scale) as u32), 0)
-        })
+        };
+        if limited { num.stored() } else { Ok(num) }
+    }
+
+    /// make_result: the value, refused where numeric's format does not hold it.
+    pub fn stored(self) -> Result<Num, Refusal> {
+        if let Num::Fin(int, scale) = &self {
+            let scale = i64::from(*scale);
+            // A digit is more than 3.32 bits: only a value near the limit has its digits counted.
+            let near = int.bits() as i64 > WHOLE_MAX * 332 / 100;
+            if scale > DSCALE_MAX || near && digits(int) - scale > WHOLE_MAX {
+                return Err(overflow(TOO_LONG));
+            }
+        }
+        Ok(self)
     }
 
     pub fn from_i64(v: i64) -> Num {
@@ -455,6 +504,17 @@ impl Num {
                 0 => Num::NaN,
                 s => Num::Inf(s < 0),
             },
+        }
+    }
+
+    /// numeric_mul's product, whose digits after the point stop where the format's do.
+    fn rounded(self) -> Num {
+        match self {
+            Num::Fin(int, scale) if i64::from(scale) > DSCALE_MAX => {
+                let to = DSCALE_MAX as u32;
+                Num::Fin(rescale(&int, scale, to, true), to)
+            }
+            num => num,
         }
     }
 
@@ -1095,10 +1155,10 @@ impl Op {
             Some(places) => places.to_int(32, "integer"),
             None => Ok(0),
         };
-        Ok(match self {
+        match self {
             Op::Add => n[0].add(&n[1]),
             Op::Sub => n[0].sub(&n[1]),
-            Op::Mul => n[0].mul(&n[1]),
+            Op::Mul => n[0].mul(&n[1]).rounded(),
             Op::Div => n[0].div(&n[1])?,
             Op::Mod => n[0].modulo(&n[1])?,
             Op::Neg => n[0].neg(),
@@ -1123,7 +1183,8 @@ impl Op {
             Op::Coalesce | Op::Greatest | Op::Least | Op::NullIf => {
                 unreachable!("not strict: `pick` computes it")
             }
-        })
+        }
+        .stored()
     }
 }
 
@@ -2298,6 +2359,7 @@ impl Accumulator for NumericAccumulator {
             }
             (Some(v), _) => Some(v.clone()),
         };
+        let value = value.map(Num::stored).transpose().map_err(refusal)?;
         Ok(ScalarValue::Utf8(value.map(|v| v.to_text())))
     }
 

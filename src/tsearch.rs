@@ -626,6 +626,8 @@ pub(crate) struct QueryParser<'a> {
     syntax: Syntax,
     /// The items pushed, in the order pushed: polish notation backwards (parse_tsquery lcons's).
     pushed: Vec<Item>,
+    /// The parentheses open.
+    depth: usize,
     /// The bytes of the operands so far, with their NULs (sumlen).
     sumlen: usize,
     values: ValueParser<'a>,
@@ -651,6 +653,7 @@ impl<'a> QueryParser<'a> {
             state: QueryState::FirstOperand,
             syntax,
             pushed: Vec::new(),
+            depth: 0,
             sumlen: 0,
             values: ValueParser {
                 text,
@@ -1000,6 +1003,7 @@ impl<'a> QueryParser<'a> {
     }
 
     /// makepol.
+    #[recursive::recursive]
     fn makepol(&mut self, push: &mut PushVal<'_>) -> Result<(), Refusal> {
         let mut stack: Vec<(Op, u16)> = Vec::new();
         loop {
@@ -1017,7 +1021,14 @@ impl<'a> QueryParser<'a> {
                     }
                     stack.push((op, distance));
                 }
-                QueryToken::Open => self.makepol(push)?,
+                QueryToken::Open => {
+                    if self.depth == PARENTHESES {
+                        return Err(Refusal::too_deep());
+                    }
+                    self.depth += 1;
+                    self.makepol(push)?;
+                    self.depth -= 1;
+                }
                 QueryToken::Close => {
                     self.clean_stack(&mut stack, Op::Or);
                     return Ok(());
@@ -1064,10 +1075,19 @@ impl<'a> QueryParser<'a> {
     }
 }
 
+/// The parentheses a query nests at most: Postgres 17 read 8,160 with its default max_stack_depth.
+const PARENTHESES: usize = 8_160;
+/// The operators a query's tree nests at most, one in the other: plainto_tsquery of as many words.
+const TREE: usize = 65_536;
+
 /// findoprnd: the tree of items in polish notation, refused as malformed where an operand is
 /// missing or left over.
 pub(crate) fn from_items(items: &[Item]) -> Result<Node, Refusal> {
-    fn node(items: &[Item], at: &mut usize) -> Result<Node, Refusal> {
+    #[recursive::recursive]
+    fn node(items: &[Item], at: &mut usize, depth: usize) -> Result<Node, Refusal> {
+        if depth > TREE {
+            return Err(Refusal::too_deep());
+        }
         let Some(item) = items.get(*at) else {
             return Err(internal("malformed tsquery: operand not found"));
         };
@@ -1083,10 +1103,10 @@ pub(crate) fn from_items(items: &[Item]) -> Result<Node, Refusal> {
                 prefix: *prefix,
             },
             Item::Stop => Node::Stop,
-            Item::Op { op: Op::Not, .. } => Node::Not(Box::new(node(items, at)?)),
+            Item::Op { op: Op::Not, .. } => Node::Not(Box::new(node(items, at, depth + 1)?)),
             Item::Op { op, distance } => {
-                let right = node(items, at)?;
-                let left = node(items, at)?;
+                let right = node(items, at, depth + 1)?;
+                let left = node(items, at, depth + 1)?;
                 Node::Bin {
                     op: *op,
                     distance: *distance,
@@ -1097,7 +1117,7 @@ pub(crate) fn from_items(items: &[Item]) -> Result<Node, Refusal> {
         })
     }
     let mut at = 0;
-    let tree = node(items, &mut at)?;
+    let tree = node(items, &mut at, 0)?;
     if at != items.len() {
         return Err(internal("malformed tsquery: extra nodes"));
     }

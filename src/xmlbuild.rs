@@ -793,6 +793,11 @@ impl Accumulator for XmlAccumulator {
         let concatenated = values.iter().flatten().fold(None::<String>, |done, value| {
             Some(match done {
                 None => value.to_owned(),
+                // Without a declaration on either side there is nothing to merge.
+                Some(mut done) if !done.starts_with("<?xml") && !value.starts_with("<?xml") => {
+                    done.push_str(value);
+                    done
+                }
                 Some(done) => concat([done.as_str(), value].into_iter()).unwrap_or_default(),
             })
         });

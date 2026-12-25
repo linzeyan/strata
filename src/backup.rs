@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
+use std::pin::Pin;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -25,7 +26,8 @@ use object_store::aws::AmazonS3;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload, WriteMultipart};
 use serde_json::{Value, json};
-use tokio_postgres::Client;
+use tokio::task::JoinSet;
+use tokio_postgres::{Client, CopyOutStream};
 use tracing::{info, warn};
 
 use crate::State;
@@ -71,6 +73,10 @@ const META_TABLES: [&str; 12] = [
 const FILES_AT_ONCE: usize = 4;
 /// Parts of one COPY's upload in flight at once.
 const PARTS_AT_ONCE: usize = 4;
+/// A copy up to this size is uploaded whole, in one request where a multipart upload takes three,
+/// COPIES_AT_ONCE of them at once. S3 takes no smaller part than this but the last.
+const PART: usize = 5 << 20;
+const COPIES_AT_ONCE: usize = 16;
 const RELATIONS: &str = "SELECT c.relname::text FROM pg_class c \
                          JOIN pg_namespace n ON n.oid = c.relnamespace \
                          WHERE n.nspname = $1 AND c.relkind = 'r' ORDER BY c.relname";
@@ -555,15 +561,18 @@ async fn write(
     for tx in txs {
         tx.rollback().await?;
     }
+    let mut uploads = JoinSet::new();
     for table in META_TABLES {
         copy_out(
             meta.client(),
             &format!("COPY {table} TO STDOUT BINARY"),
             store,
-            &format!("{copies}/meta/{table}.copy"),
+            format!("{copies}/meta/{table}.copy"),
+            &mut uploads,
         )
         .await?;
     }
+    uploaded(&mut uploads, 0).await?;
     meta.rollback().await?;
     failpoint("backup_copied");
 
@@ -669,6 +678,8 @@ async fn back_up_leaf(
 ) -> Result<(Vec<(usize, Vec<String>)>, Vec<String>)> {
     let client = tx.client();
     let mut relations = Vec::new();
+    // The small copies' uploads, while the leaf writes the next: dropped, they stop.
+    let mut uploads: JoinSet<Result<()>> = JoinSet::new();
     for &p in partitions {
         let names: Vec<String> = client
             .query(RELATIONS, &[&schema_name(p)])
@@ -679,13 +690,16 @@ async fn back_up_leaf(
         for (i, name) in names.iter().enumerate() {
             let table = qualified(p, name);
             let sql = format!("COPY {table} TO STDOUT{}", copied_as(client, &table).await?);
-            copy_out(client, &sql, store, &format!("{copies}/p{p}/{i}.copy")).await?;
+            let key = format!("{copies}/p{p}/{i}.copy");
+            copy_out(client, &sql, store, key, &mut uploads).await?;
         }
         let sql =
             format!("COPY (SELECT * FROM strata.segments WHERE partition = {p}) TO STDOUT BINARY");
-        copy_out(client, &sql, store, &format!("{copies}/p{p}/segments.copy")).await?;
+        let key = format!("{copies}/p{p}/segments.copy");
+        copy_out(client, &sql, store, key, &mut uploads).await?;
         relations.push((p, names));
     }
+    uploaded(&mut uploads, 0).await?;
     let ids: Vec<i32> = partitions.iter().map(|&p| p as i32).collect();
     // Each segment's file and its graphs' (hnsw.rs). A set: the halves of a split partition list
     // the same files (D37).
@@ -939,17 +953,61 @@ async fn restore_leaf(
     Ok(())
 }
 
-/// Streams what COPY ... TO STDOUT `sql` writes to object `key`, zstd-compressed.
-async fn copy_out(client: &Client, sql: &str, store: &AmazonS3, key: &str) -> Result<()> {
+/// Writes what COPY ... TO STDOUT `sql` gives to object `key`, zstd-compressed: one of up to PART
+/// bytes among `uploads`, a larger one streamed.
+async fn copy_out(
+    client: &Client,
+    sql: &str,
+    store: &AmazonS3,
+    key: String,
+    uploads: &mut JoinSet<Result<()>>,
+) -> Result<()> {
+    let rows = client.copy_out(sql).await.context(sql.to_owned())?;
+    pin_mut!(rows);
+    let mut zstd = zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL)?;
+    while let Some(chunk) = rows.try_next().await? {
+        zstd.write_all(&chunk)?;
+        if zstd.get_ref().len() >= PART {
+            return copy_out_parts(rows, zstd, store, &key).await;
+        }
+    }
+    let bytes = zstd.finish()?;
+    uploaded(uploads, COPIES_AT_ONCE - 1).await?;
+    let store = store.clone();
+    uploads.spawn(async move {
+        store
+            .put(&Path::from(key.as_str()), PutPayload::from(bytes))
+            .await
+            .with_context(|| format!("upload {key}"))?;
+        Ok(())
+    });
+    Ok(())
+}
+
+/// Waits until at most `left` of `uploads` are under way.
+async fn uploaded(uploads: &mut JoinSet<Result<()>>, left: usize) -> Result<()> {
+    while uploads.len() > left {
+        if let Some(done) = uploads.join_next().await {
+            done??;
+        }
+    }
+    Ok(())
+}
+
+/// The rest of a COPY whose first bytes are in `zstd`, streamed to object `key`.
+async fn copy_out_parts(
+    mut rows: Pin<&mut CopyOutStream>,
+    mut zstd: zstd::stream::write::Encoder<'_, Vec<u8>>,
+    store: &AmazonS3,
+    key: &str,
+) -> Result<()> {
     let upload = store
         .put_multipart(&Path::from(key))
         .await
         .with_context(|| format!("upload {key}"))?;
     let mut writer = WriteMultipart::new(upload);
     let copied = async {
-        let rows = client.copy_out(sql).await.context(sql.to_owned())?;
-        pin_mut!(rows);
-        let mut zstd = zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL)?;
+        writer.put(std::mem::take(zstd.get_mut()).into());
         while let Some(chunk) = rows.try_next().await? {
             zstd.write_all(&chunk)?;
             let compressed = std::mem::take(zstd.get_mut());

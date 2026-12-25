@@ -334,13 +334,19 @@ fn expected(what: &str, (token, text): (Token, &str)) -> Refusal {
     }
 }
 
+/// The arrays and objects a value nests at most: Postgres 17's jsonb_in and jsonb_out ran 14,501
+/// with its default max_stack_depth.
+const DEPTH: usize = 14_500;
+
 struct Parser<'a> {
     lexer: Lexer<'a>,
+    depth: usize,
     /// json's: objects as written, keys in their order and repeated, where jsonb orders them.
     written: bool,
 }
 
 impl<'a> Parser<'a> {
+    #[recursive::recursive]
     fn value(&mut self, first: (Token, &'a str)) -> Result<Jsonb, Refusal> {
         Ok(match first.0 {
             Token::String(s) => Jsonb::String(s),
@@ -348,8 +354,18 @@ impl<'a> Parser<'a> {
             Token::True => Jsonb::Bool(true),
             Token::False => Jsonb::Bool(false),
             Token::Null => Jsonb::Null,
-            Token::BeginArray => self.array()?,
-            Token::BeginObject => self.object()?,
+            Token::BeginArray | Token::BeginObject => {
+                if self.depth == DEPTH {
+                    return Err(Refusal::too_deep());
+                }
+                self.depth += 1;
+                let value = match first.0 {
+                    Token::BeginArray => self.array()?,
+                    _ => self.object()?,
+                };
+                self.depth -= 1;
+                value
+            }
             _ => return Err(expected("JSON value", first)),
         })
     }
@@ -430,6 +446,7 @@ impl Jsonb {
                 at: 0,
                 unescape,
             },
+            depth: 0,
             written,
         };
         let value = (|| {
@@ -440,7 +457,10 @@ impl Jsonb {
                 other => Err(expected("end of input", other)),
             }
         })();
-        value.map_err(|e| e.context(|| context(parser.lexer.at)))
+        value.map_err(|e| match e.code {
+            "54001" => e,
+            _ => e.context(|| context(parser.lexer.at)),
+        })
     }
 
     /// An object of `pairs` in Postgres's key order, the last of a key's values kept.
@@ -518,6 +538,7 @@ impl Jsonb {
                 at: 0,
                 unescape: false,
             },
+            depth: 0,
             written: true,
         };
         // The parser's refusals, not the function's own, show where it stopped.
@@ -700,6 +721,17 @@ impl Jsonb {
                 out.push('}');
             }
         }
+    }
+
+    /// `->` of an index below 0: from the end of an array, a scalar being an array of itself.
+    pub fn nth_from_end(&self, index: i64) -> Option<&Jsonb> {
+        let elements = match self {
+            Jsonb::Array(elements) => elements.as_slice(),
+            Jsonb::Object(_) => return None,
+            scalar => std::slice::from_ref(scalar),
+        };
+        let at = elements.len().checked_sub(index.unsigned_abs() as usize)?;
+        elements.get(at)
     }
 
     fn container(&self) -> bool {

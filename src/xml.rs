@@ -7,6 +7,7 @@
 //! left open by a mismatched end tag, an attribute's construct error) are libxml2's too.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -701,9 +702,14 @@ enum Pe {
     Read(Option<Token>),
 }
 
+/// libxml2's xmlParserMaxDepth: the elements open at once at most.
+const DEPTH: usize = 256;
+
 /// libxml2's parse of a text, as far as its errors go.
 struct Parser<'a> {
     at: Cursor<'a>,
+    /// Where `line` counted to last, and the line that is.
+    counted: Cell<(usize, usize)>,
     /// Each error libxml2 reports, in order.
     errors: Vec<Report>,
     /// The entities a DOCTYPE's internal subset declares, the first of a name kept: parameter
@@ -762,6 +768,7 @@ impl<'a> Parser<'a> {
     fn new(text: &'a str) -> Self {
         Self {
             at: Cursor { text, pos: 0 },
+            counted: Cell::new((0, 1)),
             errors: Vec::new(),
             entities: HashMap::new(),
             reading: Vec::new(),
@@ -822,7 +829,17 @@ impl<'a> Parser<'a> {
     }
 
     fn line(&self, pos: usize) -> usize {
-        self.at.text[..pos].matches('\n').count() + 1
+        let (from, line) = match self.counted.get() {
+            counted if counted.0 <= pos => counted,
+            _ => (0, 1),
+        };
+        let line = line
+            + self.at.text.as_bytes()[from..pos]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count();
+        self.counted.set((pos, line));
+        line
     }
 
     /// xmlParseBalancedChunkMemory: content, its errors as Postgres's DETAIL.
@@ -1492,6 +1509,12 @@ impl<'a> Parser<'a> {
                 let mut attributes = seen.clone();
                 attributes.extend(defaulted.iter().map(String::as_str));
                 self.qualified(name, &attributes);
+            }
+            if self.open.len() == DEPTH && (self.at.at("/>") || self.at.at(">")) {
+                self.halt(
+                    Code::Other,
+                    format!("Excessive depth in document: {DEPTH} use XML_PARSE_HUGE option"),
+                );
             }
             if self.at.eat("/>") {
                 self.bound.truncate(scope);

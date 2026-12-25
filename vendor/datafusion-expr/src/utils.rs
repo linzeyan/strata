@@ -780,11 +780,23 @@ pub fn exprlist_to_fields<'a>(
 /// .project(vec![col("c1"), col("SUM(c2)")?
 /// ```
 pub fn columnize_expr(e: Expr, input: &LogicalPlan) -> Result<Expr> {
-    let output_exprs = match input.columnized_output_exprs() {
-        Ok(exprs) if !exprs.is_empty() => exprs,
-        _ => return Ok(e),
-    };
-    let exprs_map: HashMap<&Expr, Column> = output_exprs.into_iter().collect();
+    columnize_expr_with(e, &output_columns(input))
+}
+
+/// strata: the columns columnize_expr reads its expressions as, which it made again for each
+/// expression of a projection, hashing every aggregate below it each time.
+pub(crate) fn output_columns(input: &LogicalPlan) -> HashMap<&Expr, Column> {
+    let output_exprs = input.columnized_output_exprs().unwrap_or_default();
+    output_exprs.into_iter().collect()
+}
+
+pub(crate) fn columnize_expr_with(
+    e: Expr,
+    exprs_map: &HashMap<&Expr, Column>,
+) -> Result<Expr> {
+    if exprs_map.is_empty() {
+        return Ok(e);
+    }
     e.transform_down(|node: Expr| match exprs_map.get(&node) {
         Some(column) => Ok(Transformed::new(
             Expr::Column(column.clone()),

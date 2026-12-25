@@ -426,24 +426,26 @@ impl ScalarUDFImpl for JsonFn {
             .map(|(a, f)| values(a, f, &options))
             .collect::<DfResult<Vec<_>>>()?;
         let jsonb = self.function.jsonb();
+        let pretty = match (self.function, arrays.get(1)) {
+            (Function::ArrayToJson | Function::RowToJson, Some(pretty)) => {
+                let pretty = cast(pretty, &DataType::Boolean)?.as_boolean().clone();
+                let texts = match pretty.true_count() {
+                    0 => Vec::new(),
+                    _ => pretty_json(&arrays[0], &args.arg_fields[0], &options)?,
+                };
+                Some((pretty, texts))
+            }
+            _ => None,
+        };
         let mut out = StringBuilder::with_capacity(rows, rows * 16);
         for i in 0..rows {
             let json = match self.function {
                 Function::ToJson { .. } => columns[0].json_or_null(i),
-                Function::ArrayToJson | Function::RowToJson => {
-                    let pretty = match arrays.get(1) {
-                        Some(pretty) if pretty.is_null(i) => {
-                            out.append_null();
-                            continue;
-                        }
-                        Some(pretty) => cast(pretty, &DataType::Boolean)?.as_boolean().value(i),
-                        None => false,
-                    };
-                    match pretty {
-                        true => pretty_json(&arrays[0], &args.arg_fields[0], i, &options)?,
-                        false => columns[0].json_or_null(i),
-                    }
-                }
+                Function::ArrayToJson | Function::RowToJson => match &pretty {
+                    Some((pretty, _)) if pretty.is_null(i) => None,
+                    Some((pretty, texts)) if pretty.value(i) => texts[i].clone(),
+                    _ => columns[0].json_or_null(i),
+                },
                 Function::BuildObject { .. } => Some(build_object(&columns, i, jsonb)?),
                 Function::BuildArray { .. } => {
                     let items: Vec<String> = columns.iter().map(|c| c.json(i)).collect();
@@ -469,18 +471,19 @@ impl ScalarUDFImpl for JsonFn {
 fn pretty_json(
     array: &ArrayRef,
     field: &Field,
-    i: usize,
     options: &FormatOptions,
-) -> DfResult<Option<String>> {
-    let array = array.slice(i, 1);
+) -> DfResult<Vec<Option<String>>> {
     Ok(match array.data_type() {
         DataType::List(item) if !crate::vector::is_vector(array.data_type()) => {
             let list = array.as_list::<i32>();
             let elements = values(list.values(), &element_field(field, item), options)?;
-            joined(list, &elements, "[", ",\n ", "]").remove(0)
+            joined(list, &elements, "[", ",\n ", "]")
         }
-        DataType::Struct(fields) => objects(array.as_struct(), fields, options, ",\n ")?.remove(0),
-        _ => values(&array, field, options)?.json_or_null(0),
+        DataType::Struct(fields) => objects(array.as_struct(), fields, options, ",\n ")?,
+        _ => {
+            let values = values(array, field, options)?;
+            (0..array.len()).map(|i| values.json_or_null(i)).collect()
+        }
     })
 }
 

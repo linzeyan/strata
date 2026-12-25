@@ -3119,6 +3119,14 @@ fn numeric_column(
     })
 }
 
+/// Whether `text` is an array literal without elements. Each planner that asks an input call's
+/// type asks it, so a literal of many elements ends at its first.
+fn of_no_elements(text: &str) -> bool {
+    let bare = |c: char| matches!(c, '{' | '}' | ',') || c.is_whitespace();
+    (text.trim_start().starts_with('[') || text.chars().all(bare))
+        && parse_array_dims(text).is_ok_and(|(_, dims)| dims.is_empty())
+}
+
 impl ScalarUDFImpl for InOutUdf {
     fn name(&self) -> &str {
         match self.kind {
@@ -3245,9 +3253,7 @@ impl ScalarUDFImpl for InOutUdf {
                         ScalarValue::Utf8(Some(text))
                         | ScalarValue::Utf8View(Some(text))
                         | ScalarValue::LargeUtf8(Some(text)),
-                    )) if !parse_array_dims(text).is_ok_and(|(_, dims)| dims.is_empty()) => {
-                        datafusion::sql::utils::array_text_ndims(text)
-                    }
+                    )) if !of_no_elements(text) => datafusion::sql::utils::array_text_ndims(text),
                     _ => usize::from(declared),
                 };
                 crate::multidim::nested_field(&array, ndims)

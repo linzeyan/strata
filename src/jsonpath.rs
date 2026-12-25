@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use chrono::{Offset, TimeZone};
@@ -762,9 +763,18 @@ fn predicate(item: Item) -> Parsed {
     }
 }
 
+/// The expressions a path nests at most: Postgres 17 read 9,995 parentheses, its parser's stack
+/// full (YYMAXDEPTH) at the next.
+const DEPTH: usize = 9_995;
+/// The operators of a path at most: Postgres 17 read a chain of 13,054 with its default
+/// max_stack_depth.
+const OPERATORS: usize = 13_054;
+
 struct Parser<'a> {
     scanner: Scanner<'a>,
     token: Token,
+    depth: usize,
+    operators: usize,
 }
 
 impl Parser<'_> {
@@ -776,6 +786,27 @@ impl Parser<'_> {
     /// A syntax error at the token the parser could not take, as bison reports one.
     fn error(&self) -> Refusal {
         syntax_error("syntax error", self.token.near.as_deref())
+    }
+
+    fn nested<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        if self.depth == DEPTH {
+            return Err(syntax_error("memory exhausted", self.token.near.as_deref()));
+        }
+        self.depth += 1;
+        let parsed = parse(self)?;
+        self.depth -= 1;
+        Ok(parsed)
+    }
+
+    fn operator(&mut self, op: Op, left: Parsed, right: Parsed) -> Result<Item, Refusal> {
+        self.operators += 1;
+        if self.operators > OPERATORS {
+            return Err(Refusal::too_deep());
+        }
+        Ok(binary(op, left.item, right.item))
     }
 
     fn special(&self, c: char) -> bool {
@@ -821,7 +852,7 @@ impl Parser<'_> {
             if right.kind == Kind::Expr {
                 return Err(self.error());
             }
-            left = predicate(binary(Op::Or, left.item, right.item));
+            left = predicate(self.operator(Op::Or, left, right)?);
         }
         Ok(left)
     }
@@ -837,7 +868,7 @@ impl Parser<'_> {
             if right.kind == Kind::Expr {
                 return Err(self.error());
             }
-            left = predicate(binary(Op::And, left.item, right.item));
+            left = predicate(self.operator(Op::And, left, right)?);
         }
         Ok(left)
     }
@@ -941,6 +972,11 @@ impl Parser<'_> {
     /// `predicate_ok`: whether a predicate in parentheses may stand here, the leftmost operand
     /// where the grammar takes a predicate.
     fn additive(&mut self, predicate_ok: bool) -> Result<Parsed, Refusal> {
+        self.nested(|parser| parser.sum(predicate_ok))
+    }
+
+    #[recursive::recursive]
+    fn sum(&mut self, predicate_ok: bool) -> Result<Parsed, Refusal> {
         let mut left = self.multiplicative(predicate_ok)?;
         loop {
             let op = match self.token.tok {
@@ -953,7 +989,7 @@ impl Parser<'_> {
             }
             self.advance()?;
             let right = self.multiplicative(false)?;
-            left = expr(binary(op, left.item, right.item));
+            left = expr(self.operator(op, left, right)?);
         }
     }
 
@@ -971,10 +1007,11 @@ impl Parser<'_> {
             }
             self.advance()?;
             let right = self.unary(false)?;
-            left = expr(binary(op, left.item, right.item));
+            left = expr(self.operator(op, left, right)?);
         }
     }
 
+    #[recursive::recursive]
     fn unary(&mut self, predicate_ok: bool) -> Result<Parsed, Refusal> {
         let op = match self.token.tok {
             Tok::Special('+') => Unary::Plus,
@@ -982,7 +1019,7 @@ impl Parser<'_> {
             _ => return self.accessor_expr(predicate_ok),
         };
         self.advance()?;
-        let arg = self.unary(false)?;
+        let arg = self.nested(|parser| parser.unary(false))?;
         Ok(expr(unary(op, arg.item)))
     }
 
@@ -1280,7 +1317,12 @@ impl JsonPath {
     pub fn parse(text: &str) -> Result<JsonPath, Refusal> {
         let mut scanner = Scanner { text, at: 0 };
         let token = scanner.next_token()?;
-        let mut parser = Parser { scanner, token };
+        let mut parser = Parser {
+            scanner,
+            token,
+            depth: 0,
+            operators: 0,
+        };
         if parser.token.tok == Tok::End {
             return Err(Refusal::new(
                 "22P02",
@@ -1685,6 +1727,7 @@ struct Exec<'a> {
     ignore_structural: bool,
     throw: bool,
     base: Base<'a>,
+    placed: Option<(&'a Jsonb, HashMap<*const Jsonb, usize>)>,
     /// The id of the last object .keyvalue() made (lastGeneratedObjectId).
     generated: i64,
     zone: Zone,
@@ -2033,6 +2076,16 @@ impl<'a> Exec<'a> {
         })
     }
 
+    /// Where the containers of `root` are in it, worked out once for the objects of one array.
+    fn placed_in(&mut self, root: &'a Jsonb) -> &HashMap<*const Jsonb, usize> {
+        if !matches!(&self.placed, Some((of, _)) if std::ptr::eq(*of, root)) {
+            let mut placed = HashMap::new();
+            place(root, 0, &mut placed);
+            self.placed = Some((root, placed));
+        }
+        &self.placed.as_ref().expect("just placed").1
+    }
+
     /// executeKeyValueMethod: an object of each pair, its key, its value, and an id from where
     /// the object is in its base object; each made object the base of the path after it.
     fn keyvalue<'p>(
@@ -2051,7 +2104,10 @@ impl<'a> Exec<'a> {
             return Ok(Res::NotFound);
         }
         let offset = match (self.base, &jb.json) {
-            (Base::Tree(root, _), Cow::Borrowed(json)) => offset_in(root, 0, json).unwrap_or(0),
+            (Base::Tree(root, _), Cow::Borrowed(json)) => {
+                let json: *const Jsonb = *json;
+                self.placed_in(root).get(&json).copied().unwrap_or(0)
+            }
             _ => jb.offset.unwrap_or(0),
         };
         let base_id = match self.base {
@@ -2116,9 +2172,10 @@ impl<'a> Exec<'a> {
         jb: Value<'a>,
         mut found: Found<'_, 'a>,
     ) -> Result<Res, Refusal> {
-        let elements = children(&jb);
-        let singleton = !is_array(&jb);
-        let size = if singleton { 1 } else { elements.len() as i64 };
+        let (singleton, size) = match &*jb {
+            Jsonb::Array(elements) => (false, elements.len() as i64),
+            _ => (true, 1),
+        };
         self.innermost = size;
         let has_next = at.next().is_some();
         let mut res = Res::NotFound;
@@ -2146,7 +2203,7 @@ impl<'a> Exec<'a> {
             for index in index_from.max(0)..=index_to.min(size - 1) {
                 let v = match singleton {
                     true => jb.clone(),
-                    false => elements[index as usize].clone(),
+                    false => nth(&jb, index as usize),
                 };
                 if !has_next && found.is_none() {
                     return Ok(Res::Ok);
@@ -3180,23 +3237,26 @@ fn child_offset(v: &Jsonb, at: usize, i: usize) -> usize {
     offset
 }
 
-/// Where `target`, a part of `v` at `at`, is in it.
-fn offset_in(v: &Jsonb, at: usize, target: &Jsonb) -> Option<usize> {
-    if std::ptr::eq(v, target) {
-        return Some(at);
+/// Puts in `placed` where each container of `v`, put at `at`, is; where the data of `v` ends.
+#[recursive::recursive]
+fn place(v: &Jsonb, at: usize, placed: &mut HashMap<*const Jsonb, usize>) -> usize {
+    let at = match is_container(v) {
+        true => align(at),
+        false => return stored_end(v, at),
+    };
+    placed.insert(v, at);
+    match v {
+        Jsonb::Array(elements) => {
+            let data = at + 4 + 4 * elements.len();
+            (elements.iter()).fold(data, |at, v| place(v, at, placed))
+        }
+        Jsonb::Object(pairs) => {
+            let keys: usize = pairs.iter().map(|(k, _)| k.len()).sum();
+            let data = at + 4 + 8 * pairs.len() + keys;
+            (pairs.iter()).fold(data, |at, (_, v)| place(v, at, placed))
+        }
+        _ => unreachable!("a container"),
     }
-    let mut found = None;
-    if matches!(v, Jsonb::Array(_) | Jsonb::Object(_)) {
-        for_each_child(v, at, |item, start| {
-            if let Some(item) = item
-                && found.is_none()
-                && is_container(item)
-            {
-                found = offset_in(item, start, target);
-            }
-        });
-    }
-    found
 }
 
 /// numeric_in with numeric(precision, scale)'s typmod: rounded to the scale, which may be
@@ -3278,6 +3338,7 @@ pub fn execute<'a>(
         root: json,
         current: Value::borrowed(json),
         base: Base::None,
+        placed: None,
         generated: 1 + i64::from(vars.is_some()),
         innermost: -1,
         lax: path.lax,

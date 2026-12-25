@@ -18,6 +18,7 @@
 //! This module provides a builder for creating LogicalPlans
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::iter::once;
@@ -26,7 +27,7 @@ use std::sync::Arc;
 use crate::dml::CopyTo;
 use crate::expr::{Alias, PlannedReplaceSelectItem, Sort as SortExpr};
 use crate::expr_rewriter::{
-    coerce_plan_expr_for_schema, normalize_col,
+    coerce_plan_expr_for_schema, normalize_col, normalize_col_using,
     normalize_col_with_schemas_and_ambiguity_check, normalize_cols, normalize_sorts,
     rewrite_sort_cols_by_aggs,
 };
@@ -38,9 +39,9 @@ use crate::logical_plan::{
 };
 use crate::select_expr::SelectExpr;
 use crate::utils::{
-    can_hash, columnize_expr, compare_sort_expr, expand_qualified_wildcard,
+    can_hash, columnize_expr_with, compare_sort_expr, expand_qualified_wildcard,
     expand_wildcard, expr_to_columns, find_valid_equijoin_key_pair,
-    group_window_expr_by_sort_keys,
+    group_window_expr_by_sort_keys, output_columns,
 };
 use crate::{
     DmlStatement, ExplainOption, Expr, ExprSchemable, Operator, RecursiveQuery,
@@ -1000,6 +1001,15 @@ impl LogicalPlanBuilder {
     }
 
     pub(crate) fn normalize(plan: &LogicalPlan, column: Column) -> Result<Column> {
+        Self::normalize_using(plan, column, &OnceCell::new())
+    }
+
+    /// strata: `normalize` with the plan's USING columns once `using` has them.
+    pub(crate) fn normalize_using(
+        plan: &LogicalPlan,
+        column: Column,
+        using: &OnceCell<Vec<HashSet<Column>>>,
+    ) -> Result<Column> {
         if column.relation.is_some() {
             // column is already normalized
             return Ok(column);
@@ -1007,10 +1017,16 @@ impl LogicalPlanBuilder {
 
         let schema = plan.schema();
         let fallback_schemas = plan.fallback_normalize_schemas();
-        let using_columns = plan.using_columns()?;
+        let using_columns = match using.get() {
+            Some(columns) => columns,
+            None => {
+                let columns = plan.using_columns()?;
+                using.get_or_init(|| columns)
+            }
+        };
         column.normalize_with_schemas_and_ambiguity_check(
             &[&[schema], &fallback_schemas],
-            &using_columns,
+            using_columns,
         )
     }
 
@@ -1947,6 +1963,10 @@ fn project_with_validation(
     expr: impl IntoIterator<Item = (impl Into<SelectExpr>, bool)>,
     schema: Option<&DFSchemaRef>,
 ) -> Result<LogicalPlan> {
+    let columns = output_columns(&plan);
+    let using = OnceCell::new();
+    let columnize =
+        |e| columnize_expr_with(normalize_col_using(e, &plan, &using)?, &columns);
     let mut projected_expr = vec![];
     let mut has_wildcard = false;
     for (e, validate) in expr {
@@ -1966,8 +1986,7 @@ fn project_with_validation(
 
                 for e in expanded {
                     if validate {
-                        projected_expr
-                            .push(columnize_expr(normalize_col(e, &plan)?, &plan)?)
+                        projected_expr.push(columnize(e)?)
                     } else {
                         projected_expr.push(e)
                     }
@@ -1988,8 +2007,7 @@ fn project_with_validation(
 
                 for e in expanded {
                     if validate {
-                        projected_expr
-                            .push(columnize_expr(normalize_col(e, &plan)?, &plan)?)
+                        projected_expr.push(columnize(e)?)
                     } else {
                         projected_expr.push(e)
                     }
@@ -1997,7 +2015,7 @@ fn project_with_validation(
             }
             SelectExpr::Expression(e) => {
                 if validate {
-                    projected_expr.push(columnize_expr(normalize_col(e, &plan)?, &plan)?)
+                    projected_expr.push(columnize(e)?)
                 } else {
                     projected_expr.push(e)
                 }
@@ -2023,6 +2041,7 @@ fn project_with_validation(
     }
 
     validate_unique_names("Projections", projected_expr.iter())?;
+    drop(columns);
 
     Projection::try_new(projected_expr, Arc::new(plan)).map(LogicalPlan::Projection)
 }

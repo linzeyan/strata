@@ -550,7 +550,7 @@ impl Accumulator for VarAccumulator {
                 }
                 State::Numeric { .. } => {
                     let at = |i: usize| {
-                        Num::parse(states[i].as_string::<i32>().value(k)).map_err(refusal)
+                        Num::parse_state(states[i].as_string::<i32>().value(k)).map_err(refusal)
                     };
                     State::Numeric {
                         n: states[0].as_primitive::<Int64Type>().value(k),
@@ -668,7 +668,7 @@ impl Accumulator for Distinct {
             });
         } else {
             let n = |v: &ScalarValue| match v {
-                ScalarValue::Utf8(Some(t)) => Num::parse(t).expect("numeric_out's text"),
+                ScalarValue::Utf8(Some(t)) => Num::parse_state(t).expect("numeric_out's text"),
                 _ => unreachable!("numerics"),
             };
             values.sort_by(|a, b| n(a).compare(&n(b)));

@@ -29,7 +29,7 @@ use tokio_postgres::types::ToSql;
 use tracing::{info, warn};
 
 use crate::State;
-use crate::cluster::{CatalogChanged, PartitionMoved, qualified, quote_ident};
+use crate::cluster::{CatalogChanged, PartitionMoved, qualified, quote_ident, schema_name};
 use crate::hnsw::{self, Builder, Index};
 use crate::stats::{Bounds, BoundsBuilder};
 use crate::storage::{
@@ -37,7 +37,7 @@ use crate::storage::{
 };
 use crate::txn::Tx;
 use crate::types::{PgType, TableDef, rows_to_batch};
-use crate::vector::Rows;
+use crate::vector::{Rows, is_vector};
 
 /// A flush starts a new segment once the file it writes reaches this size. It holds that one file
 /// in memory, and a scan holds the file of the segment each of its partitions reads, so the size
@@ -150,7 +150,8 @@ async fn cycle(
 /// Reloads the catalog (D16) and does `work` on every partition of every columnstore table.
 async fn each_partition(state: &State, work: Work, partitions: &mut Partitions) -> Result<()> {
     let name = work.name();
-    let defs = state.sync_catalog().await?;
+    let catalog = state.sync_catalog().await?;
+    let defs = &catalog.0;
     if state.cluster.take_map_stale() {
         state.sync_map().await?;
     }
@@ -160,17 +161,26 @@ async fn each_partition(state: &State, work: Work, partitions: &mut Partitions) 
     } = partitions;
     streaks.retain(|(table, _)| defs.iter().any(|d| d.name == *table));
     locked_out.retain(|(table, _), _| defs.iter().any(|d| d.name == *table));
+    let partitions = state.cluster.partition_count();
+    let idle = idle(state, defs, work).await;
     for def in defs {
         if !def.columnstore {
             continue;
         }
-        for p in 0..state.cluster.partition_count() {
+        for p in 0..partitions {
             let key = (def.name.clone(), p);
+            // One that failed or was locked out is looked at again, to say how that ended.
+            if idle.contains(&(def.name.as_str(), p))
+                && !streaks.failing.contains_key(&key)
+                && !locked_out.contains_key(&key)
+            {
+                continue;
+            }
             let wait = (locked_out.get(&key)).is_some_and(|since| since.elapsed() >= LOCKED_OUT);
             let done = match work {
-                Work::Flush(threshold) => flush_partition(state, &def, p, threshold, wait).await,
-                Work::Compact => compact_partition(state, &def, p, wait).await,
-                Work::Index => index_partition(state, &def, p).await.map(|()| true),
+                Work::Flush(threshold) => flush_partition(state, def, p, threshold, wait).await,
+                Work::Compact => compact_partition(state, def, p, wait).await,
+                Work::Index => index_partition(state, def, p).await.map(|()| true),
             };
             // A wait that timed out counts as the start of another stretch locked out: a block
             // holding the lock then holds up the partition's other writers, queued behind the
@@ -218,6 +228,90 @@ async fn each_partition(state: &State, work: Work, partitions: &mut Partitions) 
         }
     }
     Ok(())
+}
+
+/// The rows a page of a leaf's heap holds at most (MaxHeapTuplesPerPage), whatever their width.
+const PAGE_ROWS: i64 = 291;
+
+/// The partitions of the columnstore tables of `defs` with nothing for `work` to do, which one
+/// query of each leaf tells: each partition otherwise takes round trips of its own every cycle. A
+/// leaf that does not answer has none: the work itself then fails, and says so.
+async fn idle<'d>(state: &State, defs: &'d [TableDef], work: Work) -> HashSet<(&'d str, usize)> {
+    let tables: HashMap<&str, &TableDef> = (defs.iter())
+        .filter(|d| d.columnstore)
+        .map(|d| (d.name.as_str(), d))
+        .collect();
+    if tables.is_empty() {
+        return HashSet::new();
+    }
+    let names: Vec<&str> = tables.keys().copied().collect();
+    let map = state.cluster.map();
+    let groups = map.group_by_leaf(0..map.len());
+    let leaves = groups.iter().map(|(leaf, partitions)| {
+        let (names, pool) = (&names, &state.cluster.leaves[*leaf].pool);
+        async move {
+            let client = pool.get().await?;
+            let rows = match work {
+                // A heap with fewer pages than its rows need is told from its size alone.
+                Work::Flush(threshold) => {
+                    let schemas: Vec<String> = partitions.iter().map(|&p| schema_name(p)).collect();
+                    let ids: Vec<i32> = partitions.iter().map(|&p| p as i32).collect();
+                    let bytes = (threshold + PAGE_ROWS - 1) / PAGE_ROWS * 8192;
+                    client
+                        .query(
+                            "SELECT c.relname::text, s.id FROM pg_class c \
+                             JOIN pg_namespace n ON n.oid = c.relnamespace \
+                             JOIN unnest($1::text[], $2::int4[]) s(name, id) ON s.name = n.nspname \
+                             WHERE c.relkind = 'r' AND c.relname = ANY($3::text[]) \
+                             AND pg_relation_size(c.oid) >= $4",
+                            &[&schemas, &ids, names, &bytes],
+                        )
+                        .await?
+                }
+                // What `to_compact` needs at least: a class's worth of small segments, or a row
+                // deleted.
+                Work::Compact => {
+                    client
+                        .query(
+                            "SELECT table_name, partition FROM strata.segments \
+                             WHERE table_name = ANY($1::text[]) GROUP BY 1, 2 \
+                             HAVING count(*) FILTER (WHERE bytes < $2) >= $3 \
+                             OR bool_or(deleted <> '')",
+                            &[names, &(TIERS[TIERS.len() - 1] as i64), &(FANOUT as i64)],
+                        )
+                        .await?
+                }
+                Work::Index => {
+                    client
+                        .query(
+                            "SELECT DISTINCT table_name, partition FROM strata.segments \
+                             WHERE table_name = ANY($1::text[])",
+                            &[names],
+                        )
+                        .await?
+                }
+            };
+            let busy = rows.iter().map(|r| (r.get(0), r.get::<_, i32>(1) as usize));
+            anyhow::Ok(busy.collect::<HashSet<(String, usize)>>())
+        }
+    });
+    let busy = futures::future::join_all(leaves).await;
+    let mut idle = HashSet::new();
+    for ((_, partitions), busy) in groups.iter().zip(busy) {
+        let Ok(busy) = busy else {
+            continue;
+        };
+        for (&name, def) in &tables {
+            let vectors = (def.arrow_schema().fields().iter()).any(|f| is_vector(f.data_type()));
+            let never = matches!(work, Work::Index) && !vectors;
+            for &p in partitions {
+                if never || !busy.contains(&(name.to_owned(), p)) {
+                    idle.insert((name, p));
+                }
+            }
+        }
+    }
+    idle
 }
 
 fn is_undefined_table(e: &anyhow::Error) -> bool {

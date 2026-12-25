@@ -528,6 +528,7 @@ async fn renumbering(
     state: &dyn Session,
 ) -> DfResult<Renumbering> {
     let user = relations.relations().await?;
+    let public: HashMap<&str, i32> = user.iter().map(|r| (r.name.as_str(), r.oid)).collect();
     let mut names = HashMap::new();
     let mut namespaces = HashMap::new();
     for batch in rows(schema, state, "pg_namespace").await? {
@@ -574,7 +575,7 @@ async fn renumbering(
             let stable = match names.get(&spaces.value(row)).map(String::as_str) {
                 Some("pg_catalog") => relations.system_oid(relname),
                 Some("information_schema") => crate::infoschema::oid(relname),
-                Some("public") => user.iter().find(|r| r.name == relname).map(|r| r.oid),
+                Some("public") => public.get(relname).copied(),
                 _ => None,
             };
             if let Some(stable) = stable {
@@ -3168,21 +3169,23 @@ pub fn parse(sql: &str) -> anyhow::Result<Vec<Statement>> {
     let sql = unicode.as_deref().unwrap_or(sql);
     let (blanked, spreads) = variadic_arrays(sql)?;
     let sql = blanked.as_deref().unwrap_or(sql);
-    let lifted = reads_catalog(sql).then(|| lift_lookups(sql)).flatten();
+    // What follows rewrites only a statement that does.
+    let reads = reads_catalog(sql);
+    let lifted = reads.then(|| lift_lookups(sql)).flatten();
     let sql = lifted.as_deref().unwrap_or(sql);
-    let resolved = match reads_catalog(sql) {
+    let resolved = match reads && reads_catalog(sql) {
         true => regclass_literals(sql)?,
         false => None,
     };
     let sql = resolved.as_deref().unwrap_or(sql);
-    let arrays = reads_catalog(sql)
+    let arrays = (reads && reads_catalog(sql))
         .then(|| array_literal_casts(sql))
         .flatten();
     let sql = arrays.as_deref().unwrap_or(sql);
-    if reads_catalog(sql) {
+    if reads && reads_catalog(sql) {
         known_collations(sql)?;
     }
-    let mut statements = match reads_catalog(sql).then(|| COMPATIBLE.parse(sql)) {
+    let mut statements = match (reads && reads_catalog(sql)).then(|| COMPATIBLE.parse(sql)) {
         // Role statements are ddl::parse's (roles.rs), `pg_` names among their roles or not.
         Some(Ok(mut statements)) if statements.len() == 1 && !role_statement(&statements[0]) => {
             // Where it rewrote nothing, the plain parse's, whose spans are the text's: its
@@ -3197,7 +3200,7 @@ pub fn parse(sql: &str) -> anyhow::Result<Vec<Statement>> {
         }
         _ => crate::ddl::parse(sql)?,
     };
-    if reads_catalog(sql) {
+    if reads && reads_catalog(sql) {
         array_subqueries(&mut statements);
         empty_subqueries(&mut statements);
         qualify_added(&mut statements);

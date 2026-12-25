@@ -4,6 +4,7 @@
 //! in the aggregator. The leaves never evaluate the crate's functions (table::leaf_sql), but run
 //! the operators GIN indexes serve, `@>`, `<@`, `?`, `?|` and `?&`, as their own.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -18,7 +19,6 @@ use datafusion::common::config::ConfigOptions;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{Column, DFSchema, DataFusionError, Result as DfResult, ScalarValue};
 use datafusion::execution::FunctionRegistry;
-use datafusion::functions::string::expr_fn::concat;
 use datafusion::functions_aggregate::expr_fn::first_value;
 use datafusion::logical_expr::expr::{
     Between, BinaryExpr, Cast, InList, ScalarFunction, WindowFunction,
@@ -264,24 +264,20 @@ fn arrow(expr: RawBinaryExpr, op: &str, schema: &DFSchema) -> Expr {
             .call(vec![document, expr.right])
             .alias(name);
     }
+    // Postgres counts a negative index from the end of the array; the crate finds nothing.
+    if let Expr::Literal(ScalarValue::Int64(Some(..0)), _) = &expr.right {
+        return JsonbOp::FromEnd { text: op == "->>" }
+            .call(vec![expr.left, expr.right])
+            .alias(name);
+    }
     let func = match op {
         "->" => udfs::json_get_json_udf(),
         _ => udfs::json_as_text_udf(),
     };
-    // Postgres reads a scalar as an array of itself, `'"s"' -> 0` and `-> -1` being `"s"`; the
-    // crate finds nothing. A key finds nothing in the array either.
-    let value = when(
-        json_length(expr.left.clone()).is_null(),
-        concat(vec![lit("["), expr.left.clone(), lit("]")]),
-    )
-    .otherwise(expr.left)
-    .expect("WHEN has a THEN");
+    // Postgres reads a scalar as an array of itself, `'"s"' -> 0` being `"s"`; the crate finds
+    // nothing. A key finds nothing in the array either.
+    let value = JsonbOp::Container.call(vec![expr.left]);
     let key = match expr.right {
-        // Postgres counts a negative index from the end of the array; the crate finds nothing.
-        // An object's length then makes an index, which finds nothing in an object either.
-        Expr::Literal(ScalarValue::Int64(Some(n)), _) if n < 0 => {
-            datafusion::logical_expr::cast(json_length(value.clone()), DataType::Int64) + lit(n)
-        }
         // Postgres's `jsonb -> int4`, a smallint cast to it; the crate takes Int64 only.
         right
             if matches!(
@@ -302,14 +298,6 @@ fn arrow(expr: RawBinaryExpr, op: &str, schema: &DFSchema) -> Expr {
         args: vec![value, key],
     })
     .alias(name)
-}
-
-/// The number of an array's elements or an object's keys; NULL for a scalar.
-fn json_length(value: Expr) -> Expr {
-    Expr::ScalarFunction(ScalarFunction {
-        func: udfs::json_length_udf(),
-        args: vec![value],
-    })
 }
 
 pub(crate) fn repr(expr: &Expr) -> String {
@@ -362,6 +350,12 @@ enum JsonbOp {
         each: bool,
         text: bool,
     },
+    /// jsonb's `->` and `->>` (`text`) of a negative index.
+    FromEnd {
+        text: bool,
+    },
+    /// A jsonb array or object unchanged, a scalar as the array of it.
+    Container,
     /// json's `->` and `->>` (`text`): the value at a key or an index, as it is written.
     JsonGet {
         text: bool,
@@ -441,7 +435,10 @@ impl JsonbOp {
         JsonbOp::JsonRead,
     ];
 
-    const OTHERS: [JsonbOp; 19] = [
+    const OTHERS: [JsonbOp; 22] = [
+        JsonbOp::FromEnd { text: false },
+        JsonbOp::FromEnd { text: true },
+        JsonbOp::Container,
         JsonbOp::JsonGet { text: false },
         JsonbOp::JsonGet { text: true },
         JsonbOp::JsonPath { text: false },
@@ -548,6 +545,7 @@ impl JsonbOp {
             | JsonbOp::JsonKeys
             | JsonbOp::JsonbKeys
             | JsonbOp::JsonRead
+            | JsonbOp::Container
             | JsonbOp::Set { .. }
             | JsonbOp::ArrayLength { .. }
             | JsonbOp::Typeof { .. }
@@ -783,6 +781,9 @@ impl ScalarUDFImpl for JsonbFn {
             JsonbOp::JsonKeys => "json_object_keys",
             JsonbOp::JsonbKeys => "jsonb_object_keys",
             JsonbOp::JsonRead => "json_strata_read",
+            JsonbOp::Container => "jsonb_strata_container",
+            JsonbOp::FromEnd { text: false } => "jsonb_strata_from_end",
+            JsonbOp::FromEnd { text: true } => "jsonb_strata_from_end_text",
             JsonbOp::Set { json, each, text } => match (json, each, text) {
                 (false, false, false) => "jsonb_array_elements",
                 (false, false, true) => "jsonb_array_elements_text",
@@ -873,6 +874,8 @@ impl ScalarUDFImpl for JsonbFn {
             | JsonbOp::DeletePath
             | JsonbOp::JsonbSet { .. }
             | JsonbOp::JsonbInsert
+            | JsonbOp::Container
+            | JsonbOp::FromEnd { text: false }
             | JsonbOp::StripNulls { json: false }
             | JsonbOp::Jsonpath {
                 func: PathFn::Array | PathFn::First,
@@ -1038,6 +1041,41 @@ impl ScalarUDFImpl for JsonbFn {
                         .map(|i| {
                             let a = a.get(i)?;
                             Some(if key { a.key() } else { a.to_text() })
+                        })
+                        .collect::<StringArray>(),
+                )
+            }
+            JsonbOp::Container => {
+                let values = cast(&arrays[0], &DataType::Utf8)?;
+                let values = values.as_string::<i32>();
+                let scalar = |v: &str| !v.starts_with(['[', '{']);
+                match values.iter().flatten().any(scalar) {
+                    false => Arc::new(values.clone()),
+                    true => Arc::new(
+                        (values.iter())
+                            .map(|v| {
+                                v.map(|v| match scalar(v) {
+                                    true => Cow::Owned(format!("[{v}]")),
+                                    false => Cow::Borrowed(v),
+                                })
+                            })
+                            .collect::<StringArray>(),
+                    ),
+                }
+            }
+            JsonbOp::FromEnd { text } => {
+                let documents = values(&arrays[0])?;
+                let indexes = cast(&arrays[1], &DataType::Int64)?;
+                let indexes: &Int64Array = indexes.as_primitive();
+                let indexes = Rows(indexes.iter().collect());
+                Arc::new(
+                    (0..rows)
+                        .map(|i| {
+                            let found = documents.get(i)?.nth_from_end(*indexes.get(i)?)?;
+                            match text {
+                                true => found.as_text(),
+                                false => Some(found.to_text()),
+                            }
                         })
                         .collect::<StringArray>(),
                 )

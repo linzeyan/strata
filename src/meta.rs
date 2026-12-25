@@ -2,10 +2,10 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, ensure};
-use tokio_postgres::{Client, GenericClient};
+use tokio_postgres::{Client, GenericClient, Row};
 
 use crate::cluster::{CatalogChanged, Lease, NodePool, PartitionMap, SCHEMA_LOCK};
 use crate::server::Refusal;
@@ -292,9 +292,17 @@ INSERT INTO strata_role_members (oid, role, member, grantor, admin, inherit, \"s
 ON CONFLICT DO NOTHING;
 ";
 
+const INCARNATIONS: &str = "SELECT md5(coalesce(string_agg(i::text, ',' ORDER BY i), '')) \
+     FROM (SELECT incarnation FROM strata_tables UNION ALL SELECT incarnation FROM strata_views) t (i)";
+
 pub struct Meta {
     pub pool: NodePool,
+    /// What `load_catalog` read last, by the incarnations it read.
+    catalog: Mutex<Option<(String, Arc<Definitions>)>>,
 }
+
+/// The tables and the views of one snapshot.
+pub type Definitions = (Vec<TableDef>, Vec<ViewDef>);
 
 impl Meta {
     /// `lease`: for meta with a standby, which the leaves name the primary of (D56).
@@ -307,7 +315,10 @@ impl Meta {
             .await?
             .batch_execute(&format!("{SCHEMA_LOCK}{SCHEMA}"))
             .await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            catalog: Mutex::default(),
+        })
     }
 
     /// Returns the partition map, creating it with `partitions` partitions on first boot. Later
@@ -472,19 +483,33 @@ impl Meta {
     }
 
     pub async fn load_tables(&self) -> Result<Vec<TableDef>> {
-        Ok(self.load_catalog().await?.0)
+        Ok(self.load_catalog().await?.0.clone())
     }
 
     /// The tables, their columns and the views in one snapshot: read in statements of their own,
     /// a DDL statement committing between them pairs one's new definitions with another's old,
     /// as a renamed column's view with its table from before the rename.
-    pub async fn load_catalog(&self) -> Result<(Vec<TableDef>, Vec<ViewDef>)> {
+    /// Read again only once the incarnations differ from the last time: every change of a definition
+    /// gives it a new one.
+    pub async fn load_catalog(&self) -> Result<Arc<Definitions>> {
         let client = self.pool.get().await?;
         client
             .batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .await?;
-        let read =
-            async { anyhow::Ok((Self::tables(&client).await?, Self::views(&client).await?)) }.await;
+        let read = async {
+            let incarnations: String = client.query_one(INCARNATIONS, &[]).await?.get(0);
+            let held = self.catalog.lock().expect("never poisoned").clone();
+            if let Some((of, definitions)) = held
+                && of == incarnations
+            {
+                return anyhow::Ok(definitions);
+            }
+            let definitions = Arc::new((Self::tables(&client).await?, Self::views(&client).await?));
+            *self.catalog.lock().expect("never poisoned") =
+                Some((incarnations, definitions.clone()));
+            Ok(definitions)
+        }
+        .await;
         let end = if read.is_ok() { "COMMIT" } else { "ROLLBACK" };
         client.batch_execute(end).await?;
         read
@@ -508,13 +533,18 @@ impl Meta {
                 &[],
             )
             .await?;
+        let mut of_table: HashMap<&str, Vec<&Row>> = HashMap::new();
+        for column in &columns {
+            of_table.entry(column.get(0)).or_default().push(column);
+        }
         tables
             .iter()
             .map(|table| {
                 let name: String = table.get(0);
-                let columns = columns
-                    .iter()
-                    .filter(|c| c.get::<_, &str>(0) == name)
+                let columns = of_table
+                    .remove(name.as_str())
+                    .unwrap_or_default()
+                    .into_iter()
                     .map(|c| {
                         let typname: &str = c.get(2);
                         let ty = PgType::from_typname(typname)

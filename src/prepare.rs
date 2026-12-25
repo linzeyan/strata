@@ -49,7 +49,7 @@ struct Prepared {
 #[derive(Debug, Clone)]
 pub struct Description {
     /// The query string it was prepared by, whole, as Postgres keeps it.
-    pub text: String,
+    pub text: Arc<str>,
     pub time: SystemTime,
     /// $1's type first.
     pub parameters: Vec<Type>,
@@ -155,10 +155,10 @@ tokio::task_local! {
 /// Runs `f` with the connection's `prepares` and `protocol` statements listed.
 pub async fn scoped<F: std::future::Future>(
     prepares: Arc<Mutex<Prepares>>,
-    protocol: Vec<(String, Description)>,
+    protocol: Arc<Vec<(String, Description)>>,
     f: F,
 ) -> F::Output {
-    LISTED.scope((prepares, Arc::new(protocol)), f).await
+    LISTED.scope((prepares, protocol), f).await
 }
 
 /// pg_prepared_statements of the running statement's connection, in no order, as Postgres's.
@@ -313,7 +313,7 @@ mod tests {
 
     fn description() -> Description {
         Description {
-            text: String::new(),
+            text: "".into(),
             time: SystemTime::now(),
             parameters: vec![],
             results: None,

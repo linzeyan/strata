@@ -85,7 +85,10 @@ impl ScalarUDFImpl for Format {
             let values: Vec<Option<&str>> = (texts[1..].iter())
                 .map(|t| t.is_valid(row).then(|| t.value(row)))
                 .collect();
-            out.append_value(text_format(format, &values).map_err(refusal)?);
+            let text = text_format(format, &values).map_err(refusal)?;
+            let bytes = out.values_slice().len() + text.len();
+            crate::padding::batch("format", bytes, rows).map_err(refusal)?;
+            out.append_value(text);
         }
         let output: ArrayRef = Arc::new(out.finish());
         Ok(match scalar {
@@ -261,11 +264,17 @@ fn text_format(format: &str, values: &[Option<&str>]) -> Result<String, Refusal>
             (_, None) => "NULL".to_owned(),
         };
         let pad = (width as usize).saturating_sub(text.chars().count());
+        if out.len() + pad >= crate::padding::VALUE {
+            return Err(Refusal::new("54000", "out of memory").detail(format!(
+                "Cannot enlarge string buffer containing {} bytes by {pad} more bytes.",
+                out.len()
+            )));
+        }
         if minus {
             out.push_str(&text);
-            out.extend(std::iter::repeat_n(' ', pad));
+            out.push_str(&" ".repeat(pad));
         } else {
-            out.extend(std::iter::repeat_n(' ', pad));
+            out.push_str(&" ".repeat(pad));
             out.push_str(&text);
         }
     }

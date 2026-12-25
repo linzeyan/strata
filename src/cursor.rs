@@ -175,7 +175,7 @@ impl Writer {
         hold: bool,
         depth: usize,
         in_block: bool,
-        declared: (String, SystemTime),
+        declared: (Arc<str>, SystemTime),
     ) -> Result<Cursor> {
         let (starts, rows) = (mem::take(&mut self.starts), self.rows);
         let raised = mem::take(&mut self.raised);
@@ -227,7 +227,7 @@ pub struct Cursor {
     depth: usize,
     in_block: bool,
     /// The query string that declared it, and when (pg_cursors).
-    declared: (String, SystemTime),
+    declared: (Arc<str>, SystemTime),
 }
 
 /// A FETCH or MOVE as the cursor takes it.
@@ -409,13 +409,16 @@ pub async fn scoped<F: std::future::Future>(cursors: Arc<Mutex<Cursors>>, f: F) 
     LISTED.scope(cursors, f).await
 }
 
+/// A cursor's name and statement, whether it is WITH HOLD and binary, and when it was declared.
+type Listed = (String, Arc<str>, bool, bool, i64);
+
 /// pg_cursors of the running statement's connection, in no order, as Postgres's. None is binary
 /// (DECLARE refuses BINARY); one is scrollable unless declared NO SCROLL, where Postgres decides
 /// by the plan when neither is said: strata reads any backward. A protocol's portal is none.
 pub fn catalog_table() -> datafusion::error::Result<RecordBatch> {
     use datafusion::arrow::array::{BooleanArray, StringArray, TimestampMicrosecondArray};
     use datafusion::arrow::datatypes::{DataType, Field, Schema, TimeUnit};
-    let rows: Vec<(String, String, bool, bool, i64)> = LISTED
+    let rows: Vec<Listed> = LISTED
         .try_with(|cursors| {
             let cursors = cursors.lock().expect("cursors are never poisoned");
             (cursors.0.iter())
@@ -445,7 +448,7 @@ pub fn catalog_table() -> datafusion::error::Result<RecordBatch> {
         flag("is_scrollable"),
         Field::new("creation_time", time, false),
     ]));
-    let flags = |f: fn(&(String, String, bool, bool, i64)) -> bool| {
+    let flags = |f: fn(&Listed) -> bool| {
         Arc::new(BooleanArray::from_iter(rows.iter().map(|r| Some(f(r))))) as _
     };
     Ok(RecordBatch::try_new(

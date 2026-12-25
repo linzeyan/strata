@@ -7,6 +7,7 @@ use std::future::Future;
 use std::mem;
 use std::net::SocketAddr;
 use std::ops::ControlFlow;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -224,6 +225,14 @@ impl Refusal {
             None => outer.into(),
         });
         self
+    }
+
+    /// check_stack_depth's: a value nested deeper than its parser reads.
+    pub(crate) fn too_deep() -> Self {
+        Self::new("54001", "stack depth limit exceeded").hint(
+            "Increase the configuration parameter \"max_stack_depth\" (currently 2048kB), after \
+             ensuring the platform's stack depth limit is adequate.",
+        )
     }
 
     /// 0A000, as Postgres reports a feature it lacks: psycopg2 raises NotSupportedError, not the
@@ -1173,7 +1182,7 @@ impl Handler {
         crate::roles::scoped(auth, user, self.check_access(&statement, open)).await?;
         // pg_cursors': the query string that declared it, and when.
         let declared = (
-            self.session.query().unwrap_or_else(|| query.to_string()),
+            (self.session.query()).unwrap_or_else(|| query.to_string().into()),
             SystemTime::now(),
         );
         let mut cancelled = Box::pin(self.session.cancel.clone().notified_owned());
@@ -1441,8 +1450,8 @@ pub(crate) struct Raised {
     once: HashSet<String>,
     /// Where the notices of the statement's rows begin (`executing`).
     executing: Option<usize>,
-    /// What computing each row of a result read to its end raised (`start`).
-    held: Vec<Vec<ErrorInfo>>,
+    /// What computing the rows of a result read to its end raised (`start`).
+    held: ByRow,
     /// The query string running, where `raise_literal_notice` finds its literals.
     sql: Option<Arc<str>>,
 }
@@ -1477,11 +1486,11 @@ fn take_notices(notices: &Notices) -> Vec<ErrorInfo> {
 /// its response.
 async fn noticed<T>(
     notices: &mut Vec<Response>,
-    sql: Option<String>,
+    sql: Option<Arc<str>>,
     f: impl Future<Output = T>,
 ) -> T {
     let raised = Notices::new(std::sync::Mutex::new(Raised {
-        sql: sql.map(Into::into),
+        sql,
         ..Raised::default()
     }));
     let value = NOTICES.scope(raised.clone(), f).await;
@@ -1514,7 +1523,7 @@ fn take_executed() -> Vec<ErrorInfo> {
 }
 
 /// What computing each row of a result read to its end raised, taken from the statement's NOTICES.
-fn take_held() -> Vec<Vec<ErrorInfo>> {
+fn take_held() -> ByRow {
     NOTICES
         .try_with(|n| mem::take(&mut raised(n).held))
         .unwrap_or_default()
@@ -1522,7 +1531,7 @@ fn take_held() -> Vec<Vec<ErrorInfo>> {
 
 /// Notes what computing a batch of `rows` read to its end raised, by row.
 fn hold_raised(notices: Vec<ErrorInfo>, rows: usize) {
-    let _ = NOTICES.try_with(|n| raised(n).held.extend(by_row(notices, rows)));
+    let _ = NOTICES.try_with(|n| raised(n).held.add(notices, rows));
 }
 
 /// How many notices the statement has raised and not sent.
@@ -1548,25 +1557,46 @@ fn raise_infos(notices: Vec<ErrorInfo>) {
     }
 }
 
-/// What computing `rows` rows raised, by the row each goes before: one each when there are as
-/// many, else all before the first. Postgres raises a row's as it computes that row; DataFusion
-/// computes a batch of rows at once.
-fn by_row(raised: Vec<ErrorInfo>, rows: usize) -> Vec<Vec<ErrorInfo>> {
-    let mut by_row = vec![Vec::new(); rows];
-    if raised.len() == rows {
-        for (row, notice) in by_row.iter_mut().zip(raised) {
-            row.push(notice);
+/// What computing rows raised, by the row each goes before: runs of rows, each with what its
+/// first raised, as the rows of most results raise nothing.
+#[derive(Clone, Debug, Default)]
+struct ByRow(VecDeque<(usize, Vec<ErrorInfo>)>);
+
+impl ByRow {
+    /// The next `rows` rows, which raised `raised`: one each when there are as many, else all
+    /// before the first. Postgres raises a row's as it computes that row; DataFusion computes a
+    /// batch of rows at once.
+    fn add(&mut self, raised: Vec<ErrorInfo>, rows: usize) {
+        if rows == 0 {
+        } else if raised.is_empty()
+            && let Some((run, _)) = self.0.back_mut()
+        {
+            *run += rows;
+        } else if raised.len() == rows {
+            self.0.extend(raised.into_iter().map(|n| (1, vec![n])));
+        } else {
+            self.0.push_back((rows, raised));
         }
-    } else if let Some(first) = by_row.first_mut() {
-        *first = raised;
     }
-    by_row
+
+    /// What the next row raised, that row gone.
+    fn next(&mut self) -> Vec<ErrorInfo> {
+        let Some((run, raised)) = self.0.front_mut() else {
+            return Vec::new();
+        };
+        let raised = mem::take(raised);
+        *run -= 1;
+        if *run == 0 {
+            self.0.pop_front();
+        }
+        raised
+    }
 }
 
-/// What each row to come raised as it was computed, in order.
-type Queued = Arc<std::sync::Mutex<VecDeque<Vec<ErrorInfo>>>>;
+/// What the rows to come raised as they were computed.
+type Queued = Arc<std::sync::Mutex<ByRow>>;
 
-fn queue(queued: &Queued) -> std::sync::MutexGuard<'_, VecDeque<Vec<ErrorInfo>>> {
+fn queue(queued: &Queued) -> std::sync::MutexGuard<'_, ByRow> {
     queued.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -1586,9 +1616,7 @@ fn noticed_rows(
     sink: Notices,
 ) -> Box<dyn Iterator<Item = PgWireResult<DataRow>> + Send + Sync> {
     Box::new(encode_rows(fields, batch).inspect(move |_row| {
-        if let Some(raised) = queue(&queued).pop_front() {
-            raise_into(&sink, raised);
-        }
+        raise_into(&sink, queue(&queued).next());
     }))
 }
 
@@ -1726,6 +1754,7 @@ fn literal_places(sql: &str, literal: &str, ty: &str) -> Vec<usize> {
     let texted = texted_places(sql);
     let (cast, other) = cast_places(sql, literal, ty);
     let tokens = Tokenizer::new(&PostgreSqlDialect {}, sql).tokenize_with_location();
+    let lines = Lines::of(sql);
     (tokens.iter().flatten())
         .filter(|t| match &t.token {
             Token::SingleQuotedString(s) | Token::EscapedStringLiteral(s) => s == literal,
@@ -1735,7 +1764,7 @@ fn literal_places(sql: &str, literal: &str, ty: &str) -> Vec<usize> {
         .map(|t| (t.span.start.line, t.span.start.column))
         .filter(|at| !texted.contains(&(literal.to_owned(), *at)) && !other.contains(at))
         .filter(|at| cast.is_empty() || cast.contains(at))
-        .filter_map(|at| offset_in(sql, at))
+        .filter_map(|at| lines.offset(at))
         .collect()
 }
 
@@ -1883,7 +1912,7 @@ pub struct Prepared {
     plan: Option<Arc<CachedPlan>>,
     /// The text it was parsed from, which places an error Execute finds (DataFusion's analyzer
     /// checks the plan's types only then; Postgres refuses at Parse, with the place).
-    sql: Option<String>,
+    sql: Option<Arc<str>>,
     /// When it was parsed: pg_prepared_statements's prepare_time. None only of pgwire's
     /// default, which nothing lists.
     time: Option<std::time::SystemTime>,
@@ -1894,7 +1923,7 @@ pub struct Prepared {
 
 impl Prepared {
     /// As pg_prepared_statements describes it, prepared by `text`.
-    fn description(&self, text: String) -> crate::prepare::Description {
+    fn description(&self, text: Arc<str>) -> crate::prepare::Description {
         crate::prepare::Description {
             text,
             time: self.time.unwrap_or(std::time::UNIX_EPOCH),
@@ -2055,7 +2084,7 @@ fn cluster_statement(sql: &str, declared: &[Option<Type>]) -> Result<Prepared> {
         parameters,
         columns: None,
         plan: None,
-        sql: Some(sql.to_owned()),
+        sql: Some(sql.into()),
         cluster: true,
     })
 }
@@ -2323,7 +2352,7 @@ impl Preparer {
             parameters,
             columns,
             plan,
-            sql: sql.map(str::to_owned),
+            sql: sql.map(Into::into),
             cluster: false,
         };
         if shared
@@ -3355,14 +3384,18 @@ impl Handler {
                 true => match take_executed() {
                     executed if rows == 0 => {
                         raise_infos(executed);
-                        Vec::new()
+                        ByRow::default()
                     }
-                    executed => by_row(executed, rows),
+                    executed => {
+                        let mut queued = ByRow::default();
+                        queued.add(executed, rows);
+                        queued
+                    }
                 },
                 // Read to the end already, each row's noted as it was read (`start`).
                 false => take_held(),
             };
-            let queued = Arc::new(std::sync::Mutex::new(VecDeque::from(queued)));
+            let queued = Arc::new(std::sync::Mutex::new(queued));
             let rest = match rest {
                 Some(rest) if streamed => noticed_batches(rest)
                     .map(|(batch, raised)| (batch, Some(raised)))
@@ -3381,7 +3414,7 @@ impl Handler {
                                 match (batch.num_rows(), raised) {
                                     (_, None) => {}
                                     (0, Some(raised)) => raise_into(&into, raised),
-                                    (n, Some(raised)) => queue(&queued).extend(by_row(raised, n)),
+                                    (n, Some(raised)) => queue(&queued).add(raised, n),
                                 }
                                 noticed_rows(encode.clone(), batch, queued.clone(), into.clone())
                             }
@@ -5153,7 +5186,7 @@ impl ScalarUDFImpl for DeclaredUdf {
 /// spill. A sort-merge join sorts both sides and buffers through spill files instead, which costs
 /// more when the build side fits: it is planned only once a hash join ran out of memory, before
 /// any row went out (D18). `optimized`: the logical optimizer has had `plan` already (CachedPlan).
-async fn start_query(
+pub(crate) async fn start_query(
     mut session: SessionState,
     plan: &LogicalPlan,
     streamed: bool,
@@ -5243,8 +5276,9 @@ async fn start(
         }
         false => execute_stream(physical, task)?,
     };
+    stream = caught(stream);
     executing();
-    let _ = NOTICES.try_with(|n| raised(n).held.clear());
+    let _ = NOTICES.try_with(|n| raised(n).held = ByRow::default());
     let mut held = Spilling::new(stream.schema());
     loop {
         let at = raised_count();
@@ -5280,6 +5314,30 @@ async fn start(
         }
     }
     held.finish()
+}
+
+/// `stream`, a panic in it an error of the query rather than the end of the connection: Arrow
+/// panics where the strings of one batch pass what an i32 offset reaches, which a query of long
+/// strings gets to.
+fn caught(stream: SendableRecordBatchStream) -> SendableRecordBatchStream {
+    let schema = stream.schema();
+    let batches = AssertUnwindSafe(stream).catch_unwind().map(|polled| {
+        let (e, words) = match polled {
+            Ok(Err(DataFusionError::Execution(words))) => (None, words),
+            Ok(batch) => return batch,
+            Err(panicked) => {
+                let words = (panicked.downcast_ref::<String>().cloned())
+                    .or_else(|| panicked.downcast_ref::<&str>().map(|&s| s.to_owned()))
+                    .unwrap_or_default();
+                (Some(DataFusionError::Internal(words.clone())), words)
+            }
+        };
+        Err(match words.contains("offset overflow") {
+            true => DataFusionError::External(Box::new(crate::padding::too_long())),
+            false => e.unwrap_or(DataFusionError::Execution(words)),
+        })
+    });
+    Box::pin(RecordBatchStreamAdapter::new(schema, batches))
 }
 
 /// The bytes of a result read in full that stay in memory; past them its rows go to a file.
@@ -6206,8 +6264,12 @@ fn write_noticed(
     match batch.num_rows() {
         0 => writer.raised(start, raised),
         rows => {
-            for (i, raised) in by_row(raised, rows).into_iter().enumerate() {
-                writer.raised(start + i, raised);
+            let mut by_row = ByRow::default();
+            by_row.add(raised, rows);
+            let mut at = start;
+            for (run, raised) in by_row.0 {
+                writer.raised(at, raised);
+                at += run;
             }
         }
     }
@@ -6289,18 +6351,21 @@ fn cursors(cursors: &std::sync::Mutex<Cursors>) -> std::sync::MutexGuard<'_, Cur
 }
 
 /// The protocol's named statements of `store`, as pg_prepared_statements lists them.
-fn protocol_statements(store: &dyn std::any::Any) -> Vec<(String, crate::prepare::Description)> {
+fn protocol_statements(
+    store: &dyn std::any::Any,
+) -> Arc<Vec<(String, crate::prepare::Description)>> {
     // The client's store is pgwire's (DefaultClient), whose type the simple protocol's handler
     // is not told.
     let store = (store.downcast_ref::<pgwire::api::store::MemPortalStore<Prepared>>())
         .expect("the portal store is pgwire's MemPortalStore");
-    (store.statements().into_iter())
+    let listed = (store.statements().into_iter())
         .filter(|stored| stored.id != DEFAULT_NAME)
         .map(|stored| {
             let text = stored.statement.sql.clone().unwrap_or_default();
             (stored.id.clone(), stored.statement.description(text))
         })
-        .collect()
+        .collect();
+    Arc::new(listed)
 }
 
 fn prepares(prepares: &std::sync::Mutex<Prepares>) -> std::sync::MutexGuard<'_, Prepares> {
@@ -7063,15 +7128,29 @@ fn texted_places(sql: &str) -> HashSet<(String, Location)> {
     texted.found
 }
 
-/// The position of `at` in `text`, as Postgres counts one: in characters, from 1.
-fn offset_in(text: &str, (line, column): Location) -> Option<usize> {
-    let line = usize::try_from(line).ok()?.checked_sub(1)?;
-    let before: usize = text
-        .split('\n')
-        .take(line)
-        .map(|l| l.chars().count() + 1)
-        .sum();
-    (line < text.split('\n').count()).then_some(before + usize::try_from(column).ok()?)
+/// The characters before each line of a text.
+struct Lines(Vec<usize>);
+
+impl Lines {
+    fn of(text: &str) -> Self {
+        let mut before = 0;
+        let lines = text.split('\n').map(|line| {
+            let start = before;
+            before += line.chars().count() + 1;
+            start
+        });
+        Self(lines.collect())
+    }
+
+    /// The position of `at`, as Postgres counts one: in characters, from 1.
+    fn offset(&self, (line, column): Location) -> Option<usize> {
+        let line = usize::try_from(line).ok()?.checked_sub(1)?;
+        Some(self.0.get(line)? + usize::try_from(column).ok()?)
+    }
+}
+
+fn offset_in(text: &str, at: Location) -> Option<usize> {
+    Lines::of(text).offset(at)
 }
 
 /// Where in `sql` the token is that a leaf points at, `position` in `sent`, the statement the fast
@@ -7081,8 +7160,9 @@ fn offset_in(text: &str, (line, column): Location) -> Option<usize> {
 fn same_token(sent: &str, position: usize, sql: &str) -> Option<usize> {
     let tokens = |text: &str| {
         let tokens = Tokenizer::new(&PostgreSqlDialect {}, text).tokenize_with_location();
+        let lines = Lines::of(text);
         let placed = tokens.ok()?.into_iter().filter_map(|t| {
-            let at = offset_in(text, (t.span.start.line, t.span.start.column))?;
+            let at = lines.offset((t.span.start.line, t.span.start.column))?;
             (!matches!(t.token, Token::Whitespace(_))).then_some((t.token, at))
         });
         Some(placed.collect::<Vec<_>>())

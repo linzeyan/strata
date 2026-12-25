@@ -17,6 +17,7 @@
 
 //! Expression rewriter
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt::Debug;
@@ -67,10 +68,20 @@ pub trait FunctionRewrite: Debug {
 /// Recursively call `LogicalPlanBuilder::normalize` on all [`Column`] expressions
 /// in the `expr` expression tree.
 pub fn normalize_col(expr: Expr, plan: &LogicalPlan) -> Result<Expr> {
+    normalize_col_using(expr, plan, &OnceCell::new())
+}
+
+/// strata: normalize_col of one expression of many over `plan`, whose USING columns, found by
+/// walking all of it, `using` keeps for the next.
+pub(crate) fn normalize_col_using(
+    expr: Expr,
+    plan: &LogicalPlan,
+    using: &OnceCell<Vec<HashSet<Column>>>,
+) -> Result<Expr> {
     expr.transform(|expr| {
         Ok({
             if let Expr::Column(c) = expr {
-                let col = LogicalPlanBuilder::normalize(plan, c)?;
+                let col = LogicalPlanBuilder::normalize_using(plan, c, using)?;
                 Transformed::yes(Expr::Column(col))
             } else {
                 Transformed::no(expr)
@@ -115,9 +126,10 @@ pub fn normalize_cols(
     exprs: impl IntoIterator<Item = impl Into<Expr>>,
     plan: &LogicalPlan,
 ) -> Result<Vec<Expr>> {
+    let using = OnceCell::new();
     exprs
         .into_iter()
-        .map(|e| normalize_col(e.into(), plan))
+        .map(|e| normalize_col_using(e.into(), plan, &using))
         .collect()
 }
 
@@ -327,6 +339,8 @@ impl NamePreserver {
                     | LogicalPlan::TableScan(_)
                     | LogicalPlan::Limit(_)
                     | LogicalPlan::Statement(_)
+                    // strata: its columns are column1, column2, …
+                    | LogicalPlan::Values(_)
             ),
         }
     }

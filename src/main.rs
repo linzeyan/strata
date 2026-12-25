@@ -58,6 +58,7 @@ mod names;
 mod nulls;
 mod numeric;
 mod numformat;
+mod padding;
 mod pgcatalog;
 mod pgregex;
 mod pgtypes;
@@ -69,6 +70,8 @@ mod procs;
 mod pushdown;
 mod range;
 mod rebalance;
+#[cfg(test)]
+mod regressions;
 mod relations;
 mod resolution;
 mod returning;
@@ -110,7 +113,7 @@ mod xmlbuild;
 mod xmltree;
 mod xpath;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -141,7 +144,7 @@ use crate::ddl::Change;
 use crate::flush::FlushConfig;
 use crate::join::JoinPushdown;
 use crate::memory::{QueryLimit, StreamMemory};
-use crate::meta::{AddedLeaf, Ids, Meta};
+use crate::meta::{AddedLeaf, Definitions, Ids, Meta};
 use crate::pushdown::AggregatePushdown;
 use crate::sessions::Sessions;
 use crate::settings::Timeouts;
@@ -234,14 +237,16 @@ impl State {
     /// Makes the catalog what meta holds: tables created through other aggregators appear,
     /// dropped ones go, and a table dropped and created again gets its new definition (D16).
     /// Returns the definitions.
-    pub async fn sync_catalog(&self) -> Result<Vec<TableDef>> {
+    pub async fn sync_catalog(&self) -> Result<Arc<Definitions>> {
         let mut catalog = self.catalog.lock().await;
-        let (defs, views) = self.meta.load_catalog().await?;
+        let loaded = self.meta.load_catalog().await?;
+        let (defs, views) = &*loaded;
         let version = self.catalog_version();
+        let names: HashSet<&str> = defs.iter().map(|d| d.name.as_str()).collect();
         let gone: Vec<String> = catalog
             .tables
             .keys()
-            .filter(|name| !defs.iter().any(|d| d.name == **name))
+            .filter(|name| !names.contains(name.as_str()))
             .cloned()
             .collect();
         for name in gone {
@@ -249,13 +254,13 @@ impl State {
             self.ctx.deregister_table(TableReference::bare(name))?;
             self.catalog_changed();
         }
-        for def in &defs {
-            self.put(&mut catalog, def.clone())?;
+        for def in defs {
+            self.put(&mut catalog, def)?;
         }
-        if self.catalog_version() != version || catalog.views != views {
-            self.build_views(&mut catalog, views).await;
+        if self.catalog_version() != version || catalog.views != *views {
+            self.build_views(&mut catalog, views.clone()).await;
         }
-        Ok(defs)
+        Ok(loaded)
     }
 
     /// Routes partitions as meta's map does now: a rebalance moved one (D26), or SPLIT PARTITIONS
@@ -324,7 +329,7 @@ impl State {
         }
         for change in changes {
             match change {
-                Change::Put(table) => self.put(&mut catalog, (*table.def).clone())?,
+                Change::Put(table) => self.put(&mut catalog, &table.def)?,
                 Change::View(view, _) => match views.iter_mut().find(|v| v.name == view.name) {
                     Some(old) => *old = view,
                     None => views.push(view),
@@ -394,7 +399,7 @@ impl State {
         self.catalog_changed();
     }
 
-    fn put(&self, catalog: &mut Catalog, def: TableDef) -> Result<()> {
+    fn put(&self, catalog: &mut Catalog, def: &TableDef) -> Result<()> {
         if catalog.tables.get(&def.name) == Some(&def.incarnation) {
             return Ok(());
         }
@@ -409,7 +414,7 @@ impl State {
                 .deregister_table(TableReference::bare(name.clone()))?;
         }
         self.ctx
-            .register_table(TableReference::bare(name), self.provider(def)?)?;
+            .register_table(TableReference::bare(name), self.provider(def.clone())?)?;
         self.catalog_changed();
         Ok(())
     }
@@ -834,6 +839,7 @@ fn install_functions(ctx: &SessionContext) -> Result<()> {
     macaddr::install(ctx)?;
     // After pgtypes's octet_length, which its octet_length takes other arguments to.
     bits::install(ctx)?;
+    padding::install(ctx)?;
     // After numeric's sum, min and max, which its aggregates take other arguments to.
     money::install(ctx)?;
     timetz::install(ctx);
@@ -1226,7 +1232,7 @@ async fn run() -> Result<()> {
     // Before a client logs in (server.rs, post_startup), and before the tables, whose providers
     // take their domains' defaults from it (table.rs).
     roles::reload(&state.meta.pool).await?;
-    let table_count = state.sync_catalog().await?.len();
+    let table_count = state.sync_catalog().await?.0.len();
     if !config.flush.pitr_retention.is_zero() {
         pitr::check(&state).await?;
     }

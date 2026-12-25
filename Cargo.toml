@@ -84,10 +84,13 @@ cc = "1"
 # marked `strata:` in the source.
 [patch.crates-io]
 pgwire = { path = "vendor/pgwire" }
-# Integer arithmetic that fails on overflow (its src/planner.rs, `strata:`).
+# Integer arithmetic that fails on overflow (its src/planner.rs, `strata:`); `||` whose strings pass
+# what a column holds fails instead of panicking (src/expressions/binary.rs).
 datafusion-physical-expr = { path = "vendor/datafusion-physical-expr" }
 # A cast's field keeps its operand's marks but not its oid alias ones, which are its target's
 # (src/expr_schema.rs cast_output_field, `strata:`; design.md D195).
+# A projection hashes the aggregates below it once, not once per column (src/utils.rs
+# output_columns, `strata:`).
 datafusion-expr = { path = "vendor/datafusion-expr" }
 # A list scalar of an array keeps its item's marks, as the array's type has them (src/utils/mod.rs
 # SingleRowListArrayBuilder::with_field, `strata:`; design.md D196): constant folding of

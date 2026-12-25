@@ -92,7 +92,7 @@ struct Login {
 
 struct Activity {
     /// The statement running, while something holds it (Busy).
-    query: Option<String>,
+    query: Option<Arc<str>>,
     holds: usize,
     /// When the statement began, or the connection went idle.
     /// Wall-clock, as pg_stat_activity shows it: one taken from an Instant drifts from the
@@ -926,14 +926,14 @@ impl Session {
     /// Shows `query` running until the returned Busy, and every hold taken meanwhile, is dropped.
     pub fn busy(self: &Arc<Self>, query: &str) -> Busy {
         let mut activity = self.activity();
-        activity.query = Some(query.to_owned());
+        activity.query = Some(query.into());
         activity.holds += 1;
         activity.since = SystemTime::now();
         Busy(self.clone())
     }
 
     /// The query string running, as Busy shows it.
-    pub fn query(&self) -> Option<String> {
+    pub fn query(&self) -> Option<Arc<str>> {
         self.activity().query.clone()
     }
 
@@ -1014,7 +1014,7 @@ impl Session {
             started: micros(self.started),
             application: self.application().clone(),
             state: state.to_owned(),
-            info: activity.query.clone(),
+            info: activity.query.as_deref().map(str::to_owned),
         })
     }
 
